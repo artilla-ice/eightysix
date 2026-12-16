@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Speech/ISpeechRecognizer.hpp>
+#include <memory>
 
 namespace eighty
 {
@@ -32,6 +33,8 @@ namespace eighty
 #ifdef HAS_VOSK
         void* model_      = nullptr;   // VoskModel*
         void* recognizer_  = nullptr;   // VoskRecognizer*
+        std::unique_ptr<VoskRecognizer> spanish_;
+        SpeechResult FinishSegment(bool flush);
 #endif
         SpeechEngineState state_ = SpeechEngineState::Uninitialized;
         std::string modelPath_;

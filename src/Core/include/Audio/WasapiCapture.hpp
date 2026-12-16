@@ -27,6 +27,10 @@ namespace eighty
 
         std::string Name() const override { return "WASAPI"; }
         bool IsAvailable() const override;
+#ifdef _WIN32
+        // Set before starting capture. Never route microphone samples to auto-send.
+        void SetOutputOnly(bool enabled) { outputOnly_ = enabled; }
+#endif
 
         bool Start(int deviceIndex = -1, int sampleRate = 16000) override;
         void Stop() override;
@@ -58,6 +62,7 @@ namespace eighty
         bool StartAllDevices();
 
         IMMDeviceEnumerator*   enumerator_    = nullptr;
+        bool outputOnly_ = false;
         std::vector<std::unique_ptr<CaptureStream>> streams_;
         int                    sampleRate_    = 16000;
         std::string            deviceName_;  // summary name shown in UI

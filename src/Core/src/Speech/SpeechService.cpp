@@ -245,19 +245,19 @@ namespace eighty
             status_.partialText.clear();
         }
 
-        threads_.Submit([this]() { ListenLoop(); });
+        listeningTask_ = threads_.Submit([this]() { ListenLoop(); });
         spdlog::info("[SpeechService] Started listening");
     }
 
     void SpeechService::StopListening()
     {
-        if (!listening_.load()) return;
+        if (!listeningTask_.valid()) return;
 
         stopRequested_ = true;
 
-        // Give the loop time to finish
-        for (int i = 0; i < 50 && listening_.load(); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        // A recognizer must not be destroyed while its worker is still flushing.
+        listeningTask_.wait();
+        listeningTask_ = {};
 
         audio_.StopCapture();
 
@@ -307,6 +307,10 @@ namespace eighty
         // Track latency: time from first audio of an utterance to final result
         Stopwatch utteranceSw;
         utteranceSw.Start();
+        // WASAPI loopback stops delivering packets when playback ends. Feed
+        // bounded silence so Vosk can finalize without waiting for more audio.
+        const bool loopback = audio_.ActiveBackendName() == "WASAPI";
+        int idleTicks = 0;
 
         while (!stopRequested_.load())
         {
@@ -314,10 +318,12 @@ namespace eighty
             size_t read = audio_.ReadSamples(samples, 8000);
             if (read == 0)
             {
-                // Short sleep — just yield, don't lag behind audio
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                continue;
+                if (!loopback || idleTicks >= 220 || ++idleTicks < 10) continue;
+                samples.assign(160, 0);
+                read = samples.size();
             }
+            else idleTicks = 0;
 
             {
                 std::lock_guard<std::mutex> lock(statusMutex_);
@@ -337,7 +343,7 @@ namespace eighty
             {
                 std::lock_guard<std::mutex> lock(statusMutex_);
                 status_.state = SpeechServiceState::Listening;
-                status_.partialText = result.text;
+                status_.partialText = result.isFinal ? std::string{} : result.text;
             }
 
             if (result.isFinal && !result.text.empty())
@@ -363,8 +369,8 @@ namespace eighty
                         status_.avgRecognitionMs = status_.avgRecognitionMs * 0.7 + latencyMs * 0.3;
                 }
 
-                spdlog::info("[SpeechService] Recognized: '{}' ({})",
-                             result.text, Stopwatch::FormatElapsed(latencyMs));
+                spdlog::info("[SpeechService] Recognized: {} chars ({})",
+                             result.text.size(), Stopwatch::FormatElapsed(latencyMs));
 
                 engine->Reset();
                 utteranceSw.Start(); // restart for next utterance
@@ -372,7 +378,7 @@ namespace eighty
         }
 
         // Flush remaining audio
-        if (engine && !stopRequested_.load())
+        if (engine && stopRequested_.load())
         {
             SpeechResult final_result = engine->Flush();
             if (final_result.ok && !final_result.text.empty())

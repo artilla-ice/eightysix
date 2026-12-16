@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <future>
 
 namespace eighty
 {
@@ -81,6 +82,7 @@ namespace eighty
 
         std::atomic<bool> listening_{false};
         std::atomic<bool> stopRequested_{false};
+        std::future<void> listeningTask_;
 
         mutable std::mutex statusMutex_;
         SpeechServiceStatus status_;

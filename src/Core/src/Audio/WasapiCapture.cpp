@@ -323,6 +323,11 @@ bool WasapiCapture::StartSingleDevice(int deviceIndex)
     IMMDevice* device = nullptr;
     HRESULT hr = S_OK;
 
+    if (outputOnly_ && !isLoopback)
+    {
+        error_ = "Auto-send requires an output device";
+        return false;
+    }
     if (isLoopback)
     {
         // Render device index = deviceIndex - captureCount
@@ -509,6 +514,7 @@ bool WasapiCapture::StartAllDevices()
 
     for (auto& dev : allDevices)
     {
+        if (outputOnly_ && !dev.isLoopback) continue;
         IMMDevice* device = nullptr;
         HRESULT hr = S_OK;
 
@@ -651,6 +657,7 @@ void WasapiCapture::CaptureThreadFunc(CaptureStream& stream)
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     double resamplePos = 0.0;
+    uint64_t cursor = 0;
     const double resampleRatio = (stream.nativeSampleRate > 0 && sampleRate_ > 0)
         ? static_cast<double>(stream.nativeSampleRate) / static_cast<double>(sampleRate_)
         : 1.0;
@@ -739,12 +746,23 @@ void WasapiCapture::CaptureThreadFunc(CaptureStream& stream)
                     outputSamples = std::move(monoSamples);
                 }
 
-                // Write to shared ring buffer
+                // Mix simultaneous sources on one timeline. Resume near the
+                // newest packet when a loopback endpoint wakes after silence.
                 if (!outputSamples.empty())
                 {
                     std::lock_guard<std::mutex> lock(bufferMutex_);
+                    const uint64_t oldest = totalSamples_ - available_;
+                    if (cursor < oldest || totalSamples_ - cursor > static_cast<uint64_t>(sampleRate_ / 10))
+                        cursor = totalSamples_ - std::min(available_, outputSamples.size());
                     for (int16_t sample : outputSamples)
                     {
+                        if (cursor++ < totalSamples_)
+                        {
+                            auto& dst = ringBuffer_[(cursor - 1) % kRingSize];
+                            dst = static_cast<int16_t>(std::clamp(int(dst) + sample, -32768, 32767));
+                            continue;
+                        }
+                        ++totalSamples_;
                         ringBuffer_[writePos_] = sample;
                         writePos_ = (writePos_ + 1) % kRingSize;
                         if (available_ < kRingSize)
@@ -756,7 +774,6 @@ void WasapiCapture::CaptureThreadFunc(CaptureStream& stream)
                             readPos_ = (readPos_ + 1) % kRingSize;
                         }
                     }
-                    totalSamples_ += outputSamples.size();
                 }
             }
 
@@ -827,7 +844,9 @@ size_t WasapiCapture::ReadSamples(std::vector<int16_t>& out, size_t maxSamples)
 {
     std::lock_guard<std::mutex> lock(bufferMutex_);
 
-    size_t toRead = std::min(available_, maxSamples);
+    // Allow slower endpoints 60 ms to contribute before consuming the mix.
+    const size_t hold = !outputOnly_ && streams_.size() > 1 ? sampleRate_ * 60 / 1000 : 0;
+    size_t toRead = std::min(available_ - std::min(available_, hold), maxSamples);
     out.resize(toRead);
 
     for (size_t i = 0; i < toRead; ++i)

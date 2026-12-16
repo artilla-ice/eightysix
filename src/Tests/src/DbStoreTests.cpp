@@ -63,8 +63,8 @@ TEST_F(DbStoreTest, UpdateItem)
     store_->Update(item);
 
     auto result = store_->FindOne("id=?", item.id);
-    ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->value, 20);
+    ASSERT_EQ(result.id, item.id);
+    EXPECT_EQ(result.value, 20);
 }
 
 TEST_F(DbStoreTest, DeleteItem)

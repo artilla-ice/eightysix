@@ -233,9 +233,12 @@ namespace eighty
         SetAlwaysOnTop(alwaysOnTop_);
         SetExcludeFromCapture(excludeFromCapture_);
 
-        // Register default global hotkeys
-        platform_->RegisterGlobalHotkey(1, 0x75);  // VK_F6
-        platform_->RegisterGlobalHotkey(2, 0x72);  // VK_F3
+        // SetAppConfig already registered the full set during pipeline init.
+        if (!appConfig_)
+        {
+            platform_->RegisterGlobalHotkey(1, 0x75);  // VK_F6
+            platform_->RegisterGlobalHotkey(2, 0x72);  // VK_F3
+        }
 
         // If tray icon is enabled, hide from taskbar and show in system tray
         if (enableTrayIcon_)
@@ -452,6 +455,11 @@ namespace eighty
                 for (auto& entry : appConfig_->All())
                     if (entry.vkKey != 0)
                         platform_->UnregisterGlobalHotkey(id++);
+            }
+            else
+            {
+                platform_->UnregisterGlobalHotkey(1);
+                platform_->UnregisterGlobalHotkey(2);
             }
             platform_->Shutdown();
 

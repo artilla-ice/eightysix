@@ -10,6 +10,7 @@ set(TEST_SOURCES
     src/DbStoreTests.cpp
     src/AsyncQueueTests.cpp
     src/ChatHistoryTests.cpp
+    src/AIChatTests.cpp
 )
 
 add_executable(EIGHTY_TESTS ${TEST_SOURCES})

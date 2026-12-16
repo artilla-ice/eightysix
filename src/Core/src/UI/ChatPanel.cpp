@@ -261,7 +261,7 @@ namespace eighty
             aiEnabled_ = !aiEnabled_;
         ImGui::PopStyleColor(4);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s\nAI: sends to Claude\nCH: chat-only (no AI)", aiEnabled_ ? "Mode: AI" : "Mode: Chat");
+            ImGui::SetTooltip("%s\nAI: sends to the selected provider\nCH: chat-only (no AI)", aiEnabled_ ? "Mode: AI" : "Mode: Chat");
 
         // Clear button (normal mode only)
         if (!compact)

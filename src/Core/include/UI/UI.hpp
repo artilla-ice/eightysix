@@ -3,7 +3,7 @@
 #include <Engine.hpp>
 #include <App/ExecutionPipeline.hpp>
 #include <Http/HttpClient.hpp>
-#include <AI/ClaudeChat.hpp>
+#include <AI/AIChat.hpp>
 #include <UI/UIContext.hpp>
 #include <UI/UIConstants.hpp>
 #include <UI/DashboardPanel.hpp>
@@ -84,7 +84,7 @@ namespace eighty
         bool dockLayoutBuilt_     = false;
 
         std::unique_ptr<HttpClient>   httpClient_;
-        std::unique_ptr<ClaudeChat>   chat_;
+        std::unique_ptr<AIChat>   chat_;
 
         std::vector<Toast>  toasts_;
         Telemetry           telemetry_;

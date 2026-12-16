@@ -84,7 +84,7 @@ The UI thread never blocks on I/O. Background work uses these patterns:
 Multiple pool threads push results into a mutex-guarded vector. The main thread drains once per frame.
 
 ```cpp
-class ClaudeChat {
+class AIChat {
     std::mutex                   resultsMutex_;
     std::vector<ChatResponse>    pending_;
 
@@ -122,7 +122,7 @@ class AsyncQueue
 
 | Pattern | Contention | Use Case | Example |
 |---------|-----------|----------|---------|
-| **MPSC Drain** | Low (lock per batch) | N pool threads -> 1 UI thread | `ClaudeChat::DrainResults` |
+| **MPSC Drain** | Low (lock per batch) | N pool threads -> 1 UI thread | `AIChat::DrainResults` |
 | **SPSC Ring Buffer** | None (lock-free) | 1 network thread -> 1 UI thread | `AsyncQueue<T, 64>` |
 | **Callback Dispatch** | Minimal | WS/ENet -> main thread | `FeedClient::SetDataCallback` |
 | **Mutex Shared State** | Low | Background task -> UI read | Infrequently-written data |
@@ -191,7 +191,7 @@ Embedded HTTP server via [cpp-httplib](https://github.com/yhirose/cpp-httplib), 
 class HttpApiServer
 {
 public:
-    HttpApiServer(ClaudeChat* chat, const Config& config);
+    HttpApiServer(AIChat* chat, const Config& config);
     void Start();
     void Stop();
     FeedServer& GetFeedServer();
@@ -200,7 +200,18 @@ public:
 
 ### AI Chat
 
-Claude-powered chat via the Anthropic Messages API. Generic `IChatProvider` interface with `ClaudeChat` implementation.
+`AIChat` implements `IChatProvider` for Anthropic API and local CLI profiles.
+Under **Settings > AI Backend**, choose Claude, Codex, Gemini or Custom CLI.
+Use an executable name or unquoted path for **Command** and quoted options in
+**Arguments**. Authenticate first and keep secrets out of plain-text settings.
+The prompt and history arrive on standard input.
+
+Custom and Gemini profiles read plain text from standard output. Codex expects
+JSON events and appends the stdin marker. For file-based F10 support set
+**Image arguments** to an option containing `{image}`, such as `--image {image}`.
+Eighty provides a temporary JPEG path and removes the file after the call.
+Claude replaces text arguments with stream JSON arguments for images.
+Leave image arguments empty for a text-only CLI.
 
 ```cpp
 class IChatProvider
@@ -219,8 +230,8 @@ public:
 Supports async sending with MPSC drain pattern:
 
 ```cpp
-ClaudeChat chat(config, threads, http);
-chat.SendMessageAsync("Hello!");
+AIChat chat(http, config);
+chat.SendMessageAsync("Hello!", {}, threads);
 
 // UI thread, each frame:
 chat.DrainResults([](ChatResponse&& resp) {
@@ -286,7 +297,7 @@ src/
   Core/
     CMakeLists.txt            # EIGHTY_CORE static library
     include/
-      AI/                     # IChatProvider, ClaudeChat, PromptTemplate
+      AI/                     # IChatProvider, AIChat, PromptTemplate
       App/                    # SDL2App, ExecutionPipeline, Engine
       Db/                     # DbStore (template ORM), MigrationRunner, Database
       Dependencies/           # Globals (cereal config), Dependency (DI container)

@@ -3,7 +3,7 @@
 #include <Server/IServerAction.hpp>
 #include <Http/HttpClient.hpp>
 #include <Threading/ThreadRegistry.hpp>
-#include <AI/ClaudeChat.hpp>
+#include <AI/AIChat.hpp>
 #include <Db/Database.hpp>
 
 #include <atomic>

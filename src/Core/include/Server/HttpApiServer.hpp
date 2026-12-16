@@ -1,6 +1,6 @@
 #pragma once
 
-#include <AI/ClaudeChat.hpp>
+#include <AI/AIChat.hpp>
 #include <Net/UdpFeed.hpp>
 
 #include <memory>
@@ -27,8 +27,8 @@ namespace eighty
         };
 
         // chat can be nullptr if server is in pure relay mode
-        HttpApiServer(ClaudeChat* chat, const Config& config);
-        explicit HttpApiServer(ClaudeChat* chat);
+        HttpApiServer(AIChat* chat, const Config& config);
+        explicit HttpApiServer(AIChat* chat);
         ~HttpApiServer();
 
         void Start();
@@ -50,7 +50,7 @@ namespace eighty
         void SetupRoutes();
 
         Config                           config_;
-        ClaudeChat*                      chat_;
+        AIChat*                      chat_;
         std::unique_ptr<httplib::Server> httpServer_;
         std::thread                      thread_;
         std::atomic<bool>                running_{false};

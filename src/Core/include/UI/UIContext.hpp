@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Engine.hpp>
-#include <AI/ClaudeChat.hpp>
+#include <AI/AIChat.hpp>
 #include <Service/IAppService.hpp>
 #include <Service/RemoteAppService.hpp>
 #include <UI/UIConstants.hpp>
@@ -51,7 +51,7 @@ namespace eighty
     struct UIContext
     {
         Engine*         engine      = nullptr;
-        ClaudeChat*     chat        = nullptr;
+        AIChat*     chat        = nullptr;
         IAppService*    service     = nullptr;  // local or remote service
 
         std::vector<Toast>* toasts  = nullptr;

@@ -4,15 +4,29 @@
 #include <Http/HttpClient.hpp>
 #include <Threading/ThreadRegistry.hpp>
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <mutex>
 
 namespace eighty
 {
-    class ClaudeChat : public IChatProvider
+    class AIChat : public IChatProvider
     {
     public:
-        enum class Backend { AnthropicApi, ClaudeCli, CodexCli };
+        enum class Backend { AnthropicApi, ClaudeCli, CodexCli, GeminiCli, CustomCli, Count };
+        struct CliProfile
+        {
+            std::string command;
+            std::string args;
+            std::string imageArgs;
+        };
+
+        static CliProfile Defaults(Backend backend);
+        CliProfile Profile(Backend backend) const;
+        void SetProfile(Backend backend, const CliProfile& profile);
+        std::string SaveProfiles() const;
+        void LoadProfiles(const std::string& json);
+        bool SupportsImages() const;
 
         struct Config
         {
@@ -25,10 +39,10 @@ namespace eighty
             int         cliTimeoutSeconds  = 90;
         };
 
-        ClaudeChat(HttpClient& http, const Config& config);
+        AIChat(HttpClient& http, const Config& config);
 
-        std::string Name() const override { return "Claude AI"; }
-        bool IsAvailable() const override { return GetBackend() != Backend::AnthropicApi || !config_.apiKey.empty(); }
+        std::string Name() const override { return "AI Chat"; }
+        bool IsAvailable() const override;
         void SetApiKey(const std::string& key) { config_.apiKey = key; }
         void SetBackend(Backend backend) { backend_.store(backend); }
         Backend GetBackend() const { return backend_.load(); }
@@ -65,7 +79,7 @@ namespace eighty
                              const std::string& message,
                              const std::vector<ChatMessage>& history,
                              const std::vector<uint8_t>& image = {});
-        ChatResponse CallCLI(Backend backend, const std::string& systemPrompt,
+        ChatResponse CallCLI(Backend backend, const CliProfile& profile, const std::string& systemPrompt,
                              const std::string& message,
                              const std::vector<ChatMessage>& history,
                              const std::vector<uint8_t>& image = {});
@@ -75,6 +89,8 @@ namespace eighty
         HttpClient& http_;
         Config      config_;
         std::atomic<Backend> backend_;
+        mutable std::mutex profilesMutex_;
+        std::array<CliProfile, static_cast<size_t>(Backend::Count)> profiles_;
         std::string systemPrompt_;
 
         std::mutex                  mutex_;

@@ -222,6 +222,11 @@ namespace eighty
                     return;
                 }
 
+                if (!chat_->SupportsImages())
+                {
+                    PushToast("Set image arguments for this CLI in AI Backend before using F10.", ui::kColorWarning);
+                    return;
+                }
                 CapturedFrame frame;
                 GdiScreenCapture capture;
                 if (!capture.CaptureActiveWindow(frame))
@@ -260,10 +265,10 @@ namespace eighty
         httpClient_ = std::make_unique<HttpClient>(engine_->threadRegistry_);
 
         // AI chat
-        ClaudeChat::Config aiConfig;
+        AIChat::Config aiConfig;
         const char* claudeKey = std::getenv("CLAUDE_API_KEY");
         if (claudeKey) aiConfig.apiKey = claudeKey;
-        chat_ = std::make_unique<ClaudeChat>(*httpClient_, aiConfig);
+        chat_ = std::make_unique<AIChat>(*httpClient_, aiConfig);
 
         // Env var registry
         auto regEnv = [this](const char* key, bool secret) {
@@ -282,10 +287,13 @@ namespace eighty
         // Load persisted AI settings
         if (engine_->globals_)
         {
+            chat_->LoadProfiles(engine_->globals_->Get(gk::prefix::APP, gk::key::CLI_PROFILES));
             std::string cli = engine_->globals_->Get(gk::prefix::APP, gk::key::USE_CLI);
             if (!cli.empty())
-                chat_->SetBackend(cli == "codex" ? ClaudeChat::Backend::CodexCli :
-                    cli == "1" ? ClaudeChat::Backend::ClaudeCli : ClaudeChat::Backend::AnthropicApi);
+                chat_->SetBackend(cli == "codex" ? AIChat::Backend::CodexCli :
+                    cli == "gemini" ? AIChat::Backend::GeminiCli :
+                    cli == "custom" ? AIChat::Backend::CustomCli :
+                    cli == "1" ? AIChat::Backend::ClaudeCli : AIChat::Backend::AnthropicApi);
         }
 
         // Audio & Speech services
@@ -340,7 +348,7 @@ namespace eighty
         const char* voice = std::getenv("EIGHTY_CODEX_VOICE");
         if (voice && std::string(voice) == "1")
         {
-            chat_->SetBackend(ClaudeChat::Backend::CodexCli);
+            chat_->SetBackend(AIChat::Backend::CodexCli);
             ApplyViewMode(ViewMode::ChatOnly);
             audioService_->SetActiveBackend("WASAPI");
             if (audioService_->ActiveBackendName() == "WASAPI")
@@ -732,10 +740,10 @@ namespace eighty
         {
             if (ctx_.chat)
             {
-                using Backend = ClaudeChat::Backend;
+                using Backend = AIChat::Backend;
                 int backend = static_cast<int>(ctx_.chat->GetBackend());
-                const char* const labels[] = { "Anthropic API", "Claude Code CLI", "Codex CLI" };
-                const char* const savedValues[] = { "0", "1", "codex" };
+                const char* const labels[] = { "Anthropic API", "Claude Code CLI", "Codex CLI", "Gemini CLI", "Custom CLI" };
+                const char* const savedValues[] = { "0", "1", "codex", "gemini", "custom" };
                 if (ImGui::Combo("Provider", &backend, labels, IM_ARRAYSIZE(labels)))
                 {
                     ctx_.chat->SetBackend(static_cast<Backend>(backend));
@@ -745,9 +753,33 @@ namespace eighty
                 ImGui::SameLine();
                 ImGui::TextDisabled("(?)");
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("CLI providers must be on PATH and signed in.\nRun 'codex login' or sign in through 'claude'.");
+                    ImGui::SetTooltip("Choose a signed-in CLI or use Anthropic with an API key.");
 
-                if (backend == static_cast<int>(Backend::AnthropicApi))
+                if (backend != static_cast<int>(Backend::AnthropicApi))
+                {
+                    const auto selected = static_cast<Backend>(backend);
+                    auto profile = ctx_.chat->Profile(selected);
+                    ImGui::PushID(backend);
+                    bool edited = ImGui::InputText("Command", &profile.command);
+                    edited |= ImGui::InputText("Arguments", &profile.args);
+                    edited |= ImGui::InputText("Image arguments", &profile.imageArgs);
+                    if (ImGui::SmallButton("Restore defaults"))
+                    {
+                        profile = AIChat::Defaults(selected);
+                        edited = true;
+                    }
+                    ImGui::PopID();
+                    if (edited)
+                    {
+                        ctx_.chat->SetProfile(selected, profile);
+                        if (g) g->Set(gk::prefix::APP, gk::key::CLI_PROFILES, ctx_.chat->SaveProfiles());
+                    }
+                    ImGui::TextWrapped("Executable name or path. Prompts use stdin. Settings are stored in plain text. Keep secrets out of arguments.");
+                    ImGui::TextWrapped(selected == Backend::ClaudeCli
+                        ? "Image arguments replace text arguments and use Claude stream JSON."
+                        : "For F10, add {image} to image arguments. Leave empty for text only.");
+                }
+                else
                 {
                     bool envChanged = false;
                     for (auto& [key, entry] : envOverrides_.entries)

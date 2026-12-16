@@ -1,4 +1,4 @@
-#include <AI/ClaudeChat.hpp>
+#include <AI/AIChat.hpp>
 #include <Stopwatch.hpp>
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
@@ -11,7 +11,9 @@
 #include <array>
 #include <cstdio>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #undef SendMessage
 #endif
@@ -30,10 +32,13 @@ namespace eighty
         });
     }
 
-    ClaudeChat::ClaudeChat(HttpClient& http, const Config& config)
+    AIChat::AIChat(HttpClient& http, const Config& config)
         : http_(http), config_(config),
           backend_(config.useCLI ? Backend::ClaudeCli : Backend::AnthropicApi)
     {
+        for (size_t i = 0; i < profiles_.size(); ++i)
+            profiles_[i] = Defaults(static_cast<Backend>(i));
+
         // Load system prompt from instructions file
         std::ifstream f(config_.promptsDir + "instructions.txt");
         if (f.is_open())
@@ -41,36 +46,114 @@ namespace eighty
             std::ostringstream ss;
             ss << f.rdbuf();
             systemPrompt_ = ss.str();
-            spdlog::info("[ClaudeChat] Loaded system prompt ({} chars)", systemPrompt_.size());
+            spdlog::info("[AIChat] Loaded system prompt ({} chars)", systemPrompt_.size());
         }
         else
-            spdlog::warn("[ClaudeChat] No instructions.txt found in '{}'", config_.promptsDir);
+            spdlog::warn("[AIChat] No instructions.txt found in '{}'", config_.promptsDir);
 
-        if (config_.apiKey.empty())
-            spdlog::info("[ClaudeChat] No API key - running in dry-run mode");
-        else
-            spdlog::info("[ClaudeChat] Initialized with model '{}'", config_.model);
+        if (!config_.apiKey.empty())
+            spdlog::info("[AIChat] Initialized with model '{}'", config_.model);
     }
 
-    ChatResponse ClaudeChat::SendMessage(
+    AIChat::CliProfile AIChat::Defaults(Backend backend)
+    {
+        switch (backend)
+        {
+        case Backend::ClaudeCli:
+            return {"claude", "-p --output-format text",
+                    "-p --input-format stream-json --output-format stream-json --verbose --tools \"\""};
+        case Backend::CodexCli:
+            return {"codex", "exec --json --color never --ephemeral --ignore-user-config "
+                    "--skip-git-repo-check --sandbox read-only", "--image {image}"};
+        case Backend::GeminiCli:
+            return {"gemini", "-p \"\"", {}};
+        default:
+            return {};
+        }
+    }
+
+    AIChat::CliProfile AIChat::Profile(Backend backend) const
+    {
+        std::lock_guard<std::mutex> lock(profilesMutex_);
+        return profiles_.at(static_cast<size_t>(backend));
+    }
+
+    void AIChat::SetProfile(Backend backend, const CliProfile& profile)
+    {
+        std::lock_guard<std::mutex> lock(profilesMutex_);
+        profiles_.at(static_cast<size_t>(backend)) = profile;
+    }
+
+    static constexpr const char* profileKeys[] = {"api", "claude", "codex", "gemini", "custom"};
+
+    std::string AIChat::SaveProfiles() const
+    {
+        nlohmann::json saved;
+        for (size_t i = 1; i < profiles_.size(); ++i)
+        {
+            const auto profile = Profile(static_cast<Backend>(i));
+            saved[profileKeys[i]] = {{"cmd", profile.command}, {"args", profile.args},
+                                     {"imageArgs", profile.imageArgs}};
+        }
+        return saved.dump();
+    }
+
+    void AIChat::LoadProfiles(const std::string& json)
+    {
+        const auto saved = nlohmann::json::parse(json, nullptr, false);
+        if (!saved.is_object()) return;
+        for (size_t i = 1; i < profiles_.size(); ++i)
+        {
+            auto it = saved.find(profileKeys[i]);
+            if (it == saved.end() || !it->is_object()) continue;
+            auto profile = Defaults(static_cast<Backend>(i));
+            auto load = [&](const char* key, std::string& value) {
+                auto field = it->find(key);
+                if (field != it->end() && field->is_string()) value = field->get<std::string>();
+            };
+            load("cmd", profile.command);
+            load("args", profile.args);
+            load("imageArgs", profile.imageArgs);
+            SetProfile(static_cast<Backend>(i), profile);
+        }
+    }
+
+    bool AIChat::IsAvailable() const
+    {
+        const auto backend = GetBackend();
+        return backend == Backend::AnthropicApi ? !config_.apiKey.empty() : !Profile(backend).command.empty();
+    }
+
+    bool AIChat::SupportsImages() const
+    {
+        const auto backend = GetBackend();
+        if (backend == Backend::AnthropicApi) return true;
+        const auto args = Profile(backend).imageArgs;
+        return backend == Backend::ClaudeCli ? !args.empty() : args.find("{image}") != std::string::npos;
+    }
+
+    ChatResponse AIChat::SendMessage(
         const std::string& message,
         const std::vector<ChatMessage>& history)
     {
         const auto backend = GetBackend();
         if (backend != Backend::AnthropicApi)
-            return CallCLI(backend, systemPrompt_, message, history);
+            return CallCLI(backend, Profile(backend), systemPrompt_, message, history);
         return CallApi(systemPrompt_, message, history);
     }
 
-    ChatResponse ClaudeChat::SendMessageWithSystem(
+    ChatResponse AIChat::SendMessageWithSystem(
         const std::string& systemPrompt,
         const std::string& message,
         const std::vector<ChatMessage>& history)
     {
+        const auto backend = GetBackend();
+        if (backend != Backend::AnthropicApi)
+            return CallCLI(backend, Profile(backend), systemPrompt, message, history);
         return CallApi(systemPrompt, message, history);
     }
 
-    ChatResponse ClaudeChat::CallApi(
+    ChatResponse AIChat::CallApi(
         const std::string& systemPrompt,
         const std::string& message,
         const std::vector<ChatMessage>& history,
@@ -118,15 +201,15 @@ namespace eighty
             resp.ok        = false;
             resp.error     = "API call failed: " + std::to_string(response.statusCode) + " " + response.body;
             resp.timestamp = std::time(nullptr);
-            spdlog::error("[ClaudeChat] {} | body: {}", resp.error, response.body);
+            spdlog::error("[AIChat] {} | body: {}", resp.error, response.body);
             return resp;
         }
 
         return ParseResponse(response.body);
     }
 
-    ChatResponse ClaudeChat::CallCLI(
-        Backend backend,
+    ChatResponse AIChat::CallCLI(
+        Backend backend, const CliProfile& profile,
         const std::string& systemPrompt,
         const std::string& message,
         const std::vector<ChatMessage>& history,
@@ -136,18 +219,37 @@ namespace eighty
         resp.timestamp = std::time(nullptr);
 
         const bool useCodex = backend == Backend::CodexCli;
-        const bool useClaudeImage = !useCodex && !image.empty();
-        const std::string cliName = useCodex ? "Codex CLI" : "Claude CLI";
-        std::string cmd = useCodex
-            ? "codex exec --json --color never --ephemeral --ignore-user-config "
-              "--skip-git-repo-check --sandbox read-only"
-            : useClaudeImage ? "claude -p --input-format stream-json --output-format stream-json --verbose --tools \"\""
-                             : "claude -p --output-format text";
+        const bool useClaude = backend == Backend::ClaudeCli;
+        const bool useClaudeImage = useClaude && !image.empty();
+        const std::string cliName = profile.command;
+        const auto& args = useClaudeImage ? profile.imageArgs : profile.args;
+        // Command and options are local settings, never interpolated from chat.
+        // Allow quoted arguments, but not shell operators or expansion.
+        const auto unsafe = [](const std::string& value) {
+            return value.find_first_of("&|<>^%!$\x60;\r\n") != std::string::npos ||
+                   value.find('\0') != std::string::npos;
+        };
+        if (cliName.empty() || unsafe(cliName) || cliName.find('"') != std::string::npos ||
+            unsafe(args) || unsafe(profile.imageArgs) ||
+            args.find_first_of("()") != std::string::npos ||
+            profile.imageArgs.find_first_of("()") != std::string::npos)
+        {
+            resp.ok = false;
+            resp.error = "Use an executable name or path and plain arguments without shell operators.";
+            return resp;
+        }
+        if (!image.empty() && (useClaude ? args.empty() : profile.imageArgs.find("{image}") == std::string::npos))
+        {
+            resp.ok = false;
+            resp.error = "Configure image arguments for this CLI before using F10.";
+            return resp;
+        }
+        std::string cmd = "\"" + cliName + "\" " + args;
 
         // Build the full prompt with conversation history.
         // The CLI is stateless, so we include prior turns as context.
         std::string fullMessage;
-        if ((useCodex || useClaudeImage) && !systemPrompt.empty())
+        if ((!useClaude || useClaudeImage) && !systemPrompt.empty())
             fullMessage = systemPrompt + "\n\n";
         auto trimmed = TrimHistory(history);
         if (!trimmed.empty())
@@ -178,7 +280,7 @@ namespace eighty
                 std::to_string(inputSequence++) + ".txt"};
         const auto& msgTmpPath = input.path;
         TempInput systemFile;
-        if (!useCodex && !useClaudeImage && !systemPrompt.empty())
+        if (useClaude && !useClaudeImage && !systemPrompt.empty())
         {
             systemFile.path = input.path + ".system.txt";
             std::ofstream file(systemFile.path, std::ios::binary);
@@ -193,7 +295,7 @@ namespace eighty
             cmd += " --system-prompt-file \"" + systemFile.path + "\"";
         }
         TempInput attachment;
-        if (useCodex && !image.empty())
+        if (!useClaude && !image.empty())
         {
             attachment.path = input.path + ".jpg";
             std::ofstream file(attachment.path, std::ios::binary);
@@ -202,10 +304,12 @@ namespace eighty
             if (!file)
             {
                 resp.ok = false;
-                resp.error = "Could not save the screenshot for Codex.";
+                resp.error = "Could not save the screenshot for the CLI.";
                 return resp;
             }
-            cmd += " --image \"" + attachment.path + "\"";
+            auto options = profile.imageArgs;
+            options.replace(options.find("{image}"), 7, "\"" + attachment.path + "\"");
+            cmd += " " + options;
         }
         if (useCodex)
             cmd += " -";
@@ -225,7 +329,7 @@ namespace eighty
             {
                 resp.ok = false;
                 resp.error = "Failed to write temp input file";
-                spdlog::error("[ClaudeChat] {}", resp.error);
+                spdlog::error("[AIChat] {}", resp.error);
                 return resp;
             }
         }
@@ -234,7 +338,7 @@ namespace eighty
 #ifdef _WIN32
         // Use CreateProcess with CREATE_NO_WINDOW to suppress the console flash.
         // _popen spawns a visible cmd.exe window which is disruptive for a GUI app.
-        std::string fullCmd = "cmd.exe /D /C " + cmd + " < \"" + msgTmpPath + "\" 2>&1";
+        std::string fullCmd = "cmd.exe /D /V:OFF /S /C \"" + cmd + " < \"" + msgTmpPath + "\" 2>&1\"";
 
         SECURITY_ATTRIBUTES sa = {};
         sa.nLength = sizeof(sa);
@@ -245,7 +349,7 @@ namespace eighty
         {
             resp.ok = false;
             resp.error = "Failed to create pipe for " + cliName;
-            spdlog::error("[ClaudeChat] {}", resp.error);
+            spdlog::error("[AIChat] {}", resp.error);
             return resp;
         }
         SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
@@ -268,7 +372,7 @@ namespace eighty
             CloseHandle(hReadPipe);
             resp.ok = false;
             resp.error = "Failed to launch " + cliName;
-            spdlog::error("[ClaudeChat] {}", resp.error);
+            spdlog::error("[AIChat] {}", resp.error);
             return resp;
         }
 
@@ -294,7 +398,7 @@ namespace eighty
             CloseHandle(pi.hThread);
             resp.ok = false;
             resp.error = cliName + " timed out after " + std::to_string(config_.cliTimeoutSeconds) + " seconds";
-            spdlog::error("[ClaudeChat] {}", resp.error);
+            spdlog::error("[AIChat] {}", resp.error);
             return resp;
         }
 
@@ -314,7 +418,7 @@ namespace eighty
         {
             resp.ok = false;
             resp.error = "Failed to launch " + cliName;
-            spdlog::error("[ClaudeChat] {}", resp.error);
+            spdlog::error("[AIChat] {}", resp.error);
             return resp;
         }
 
@@ -332,10 +436,11 @@ namespace eighty
             pclose(pipe);
             resp.ok = false;
             resp.error = cliName + " timed out after " + std::to_string(config_.cliTimeoutSeconds) + " seconds";
-            spdlog::error("[ClaudeChat] {}", resp.error);
+            spdlog::error("[AIChat] {}", resp.error);
             return resp;
         }
 
+        readFuture.get();
         int exitCode = pclose(pipe);
 #endif
 
@@ -343,7 +448,7 @@ namespace eighty
         {
             resp.ok = false;
             resp.error = cliName + " exited with code " + std::to_string(exitCode) + ": " + output;
-            spdlog::error("[ClaudeChat] {}", resp.error);
+            spdlog::error("[AIChat] {}", resp.error);
         }
         else if (useCodex)
         {
@@ -393,7 +498,7 @@ namespace eighty
         return resp;
     }
 
-    ChatResponse ClaudeChat::ParseResponse(const std::string& responseBody)
+    ChatResponse AIChat::ParseResponse(const std::string& responseBody)
     {
         ChatResponse result;
         result.timestamp = std::time(nullptr);
@@ -415,13 +520,13 @@ namespace eighty
         {
             result.ok    = false;
             result.error = std::string("Parse error: ") + e.what();
-            spdlog::error("[ClaudeChat] {}", result.error);
+            spdlog::error("[AIChat] {}", result.error);
         }
 
         return result;
     }
 
-    void ClaudeChat::SendMessageAsync(
+    void AIChat::SendMessageAsync(
         const std::string& message,
         const std::vector<ChatMessage>& history,
         ThreadRegistry& threads,
@@ -431,7 +536,7 @@ namespace eighty
         auto historyCopy = history;
         const auto backend = GetBackend();
 
-        threads.Submit([this, backend, message, historyCopy = std::move(historyCopy),
+        threads.Submit([this, backend, profile = Profile(backend), message, historyCopy = std::move(historyCopy),
                         image = std::move(image), compactReply]() {
             Stopwatch sw;
             sw.Start();
@@ -447,17 +552,17 @@ namespace eighty
             }
             auto result = backend == Backend::AnthropicApi
                 ? CallApi(instructions, message, historyCopy, image)
-                : CallCLI(backend, instructions, message, historyCopy, image);
+                : CallCLI(backend, profile, instructions, message, historyCopy, image);
             sw.Stop();
             result.latencyMs = sw.ElapsedMs();
-            spdlog::info("[ClaudeChat] Response in {} (ok={}, chars={})",
+            spdlog::info("[AIChat] Response in {} (ok={}, chars={})",
                          Stopwatch::FormatElapsed(result.latencyMs), result.ok, result.content.size());
             std::lock_guard<std::mutex> lock(mutex_);
             pending_.push_back(std::move(result));
         });
     }
 
-    std::vector<ChatMessage> ClaudeChat::TrimHistory(const std::vector<ChatMessage>& history) const
+    std::vector<ChatMessage> AIChat::TrimHistory(const std::vector<ChatMessage>& history) const
     {
         if (config_.maxHistoryMessages <= 0 || (int)history.size() <= config_.maxHistoryMessages)
             return history;

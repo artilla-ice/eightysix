@@ -4,7 +4,7 @@
 #include <UI/SyntaxHighlight.hpp>
 #include <UI/ChatHistory.hpp>
 #include <AI/IChatProvider.hpp>
-#include <AI/ClaudeChat.hpp>
+#include <AI/AIChat.hpp>
 #include <Threading/ThreadRegistry.hpp>
 #include <imgui.h>
 

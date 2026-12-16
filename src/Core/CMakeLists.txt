@@ -35,7 +35,7 @@ set(EIGHTY_CORE_HEADERS
     include/Db/Queries.hpp
     # AI
     include/AI/IChatProvider.hpp
-    include/AI/ClaudeChat.hpp
+    include/AI/AIChat.hpp
     include/AI/PromptTemplate.hpp
     # Net
     include/Net/UdpFeed.hpp
@@ -60,7 +60,7 @@ set(EIGHTY_CORE_SOURCES
     src/Db/Database.cpp
     src/Db/MigrationRunner.cpp
     # AI
-    src/AI/ClaudeChat.cpp
+    src/AI/AIChat.cpp
     # Net
     src/Net/UdpFeed.cpp
     src/Net/WebSocketClient.cpp

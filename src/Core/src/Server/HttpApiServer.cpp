@@ -13,11 +13,11 @@ using json = nlohmann::json;
 
 namespace eighty
 {
-    HttpApiServer::HttpApiServer(ClaudeChat* chat)
+    HttpApiServer::HttpApiServer(AIChat* chat)
         : HttpApiServer(chat, Config{})
     {}
 
-    HttpApiServer::HttpApiServer(ClaudeChat* chat, const Config& config)
+    HttpApiServer::HttpApiServer(AIChat* chat, const Config& config)
         : config_(config), chat_(chat), feedServer_(config.feed)
     {
         httpServer_ = std::make_unique<httplib::Server>();

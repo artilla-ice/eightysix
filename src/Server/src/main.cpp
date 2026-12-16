@@ -1,6 +1,6 @@
 #include <Server/AppServer.hpp>
 #include <Server/HttpApiServer.hpp>
-#include <AI/ClaudeChat.hpp>
+#include <AI/AIChat.hpp>
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -40,7 +40,7 @@ bool prepareEnv(int argc,
                 char **argv,
                 eighty::AppServer::Config &serverConfig,
                 eighty::HttpApiServer::Config &apiConfig,
-                eighty::ClaudeChat::Config &chatConfig)
+                eighty::AIChat::Config &chatConfig)
 {
     // Pre-scan for --log before setting up logger
     std::string logFile = "data/eighty-server.log";
@@ -92,7 +92,7 @@ int main(int argc, char* argv[])
 {
     eighty::AppServer::Config serverConfig;
     eighty::HttpApiServer::Config apiConfig;
-    eighty::ClaudeChat::Config chatConfig;
+    eighty::AIChat::Config chatConfig;
 
     if (prepareEnv(argc, argv, serverConfig, apiConfig, chatConfig)) return 1;
 
@@ -104,8 +104,9 @@ int main(int argc, char* argv[])
     eighty::AppServer server(serverConfig);
     g_server = &server;
 
-    // Create chat service
-    eighty::ClaudeChat chat(server.GetHttp(), chatConfig);
+    // Honor API credentials supplied to the server, independently of desktop CLI settings.
+    chatConfig.useCLI = chatConfig.apiKey.empty();
+    eighty::AIChat chat(server.GetHttp(), chatConfig);
 
     // Start HTTP API server (includes ENet feed server)
     eighty::HttpApiServer http(&chat, apiConfig);

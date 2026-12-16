@@ -36,6 +36,8 @@ namespace eighty
         bool WasHookToggleRequested() override;
         void DrainHookEvents(std::vector<PlatformKeyEvent>& out) override;
         void DrainHookMouseWheel(float& deltaY) override;
+        void DrainHookMouseButtons(std::vector<std::pair<int,bool>>& out) override;
+        bool GetCursorClientPos(int& x, int& y) override;
 
         void CreateTrayIcon(const char* tooltip, std::function<void()> onExit) override;
         void RemoveTrayIcon() override;

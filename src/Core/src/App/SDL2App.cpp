@@ -757,5 +757,17 @@ namespace eighty
         platform_->DrainHookMouseWheel(wheelY);
         if (wheelY != 0.f)
             hookScrollDelta_ += wheelY;
+
+        // Inject global cursor position into ImGui so mouse delta works outside the window.
+        // GetCursorPos+ScreenToClient gives us the cursor in client coords regardless of focus.
+        int cx, cy;
+        if (platform_->GetCursorClientPos(cx, cy))
+            io.AddMousePosEvent(static_cast<float>(cx), static_cast<float>(cy));
+
+        // Inject mouse button events captured by global hook
+        std::vector<std::pair<int,bool>> btnEvents;
+        platform_->DrainHookMouseButtons(btnEvents);
+        for (auto& [btn, pressed] : btnEvents)
+            io.AddMouseButtonEvent(btn, pressed);
     }
 }

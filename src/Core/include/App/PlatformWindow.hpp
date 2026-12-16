@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include <utility>
 #include <cstdint>
 #include <functional>
 
@@ -54,6 +55,10 @@ namespace eighty
         virtual bool WasHookToggleRequested() = 0;
         virtual void DrainHookEvents(std::vector<PlatformKeyEvent>& out) = 0;
         virtual void DrainHookMouseWheel(float& deltaY) = 0;
+        // Drain mouse button events captured by global hook (button: 0=L,1=R,2=M)
+        virtual void DrainHookMouseButtons(std::vector<std::pair<int,bool>>& out) = 0;
+        // Get global cursor position in client (window) coordinates. Returns false if unavailable.
+        virtual bool GetCursorClientPos(int& x, int& y) = 0;
 
         // --- System tray ---
         virtual void CreateTrayIcon(const char* tooltip, std::function<void()> onExit) = 0;
@@ -85,6 +90,8 @@ namespace eighty
         bool WasHookToggleRequested() override { return false; }
         void DrainHookEvents(std::vector<PlatformKeyEvent>&) override {}
         void DrainHookMouseWheel(float&) override {}
+        void DrainHookMouseButtons(std::vector<std::pair<int,bool>>&) override {}
+        bool GetCursorClientPos(int&, int&) override { return false; }
         void CreateTrayIcon(const char*, std::function<void()>) override {}
         void RemoveTrayIcon() override {}
         void HideFromTaskbar() override {}

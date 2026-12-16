@@ -9,6 +9,7 @@ HHOOK KeyboardHook::s_hook_ = nullptr;
 HHOOK KeyboardHook::s_mouseHook_ = nullptr;
 std::mutex KeyboardHook::s_mutex_;
 std::vector<HookKeyEvent> KeyboardHook::s_events_;
+std::vector<HookMouseButtonEvent> KeyboardHook::s_mouseButtonEvents_;
 bool KeyboardHook::s_toggleRequested_ = false;
 float KeyboardHook::s_wheelDeltaY_ = 0.f;
 
@@ -19,6 +20,7 @@ void KeyboardHook::Install()
     {
         std::lock_guard<std::mutex> lk(s_mutex_);
         s_events_.clear();
+        s_mouseButtonEvents_.clear();
         s_wheelDeltaY_ = 0.f;
     }
 
@@ -45,6 +47,7 @@ void KeyboardHook::Remove()
     {
         std::lock_guard<std::mutex> lk(s_mutex_);
         s_events_.clear();
+        s_mouseButtonEvents_.clear();
         s_wheelDeltaY_ = 0.f;
     }
     spdlog::info("[KeyboardHook] Removed");
@@ -71,19 +74,50 @@ void KeyboardHook::DrainMouseWheel(float& deltaY)
     s_wheelDeltaY_ = 0.f;
 }
 
+void KeyboardHook::DrainMouseButtons(std::vector<HookMouseButtonEvent>& out)
+{
+    std::lock_guard<std::mutex> lk(s_mutex_);
+    out = std::move(s_mouseButtonEvents_);
+    s_mouseButtonEvents_.clear();
+}
+
 LRESULT CALLBACK KeyboardHook::MouseLowLevelProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
-    if (nCode == HC_ACTION && wParam == WM_MOUSEWHEEL)
+    if (nCode == HC_ACTION)
     {
-        auto* ms = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
-        short delta = GET_WHEEL_DELTA_WPARAM(ms->mouseData);
-        float scroll = static_cast<float>(delta) / WHEEL_DELTA;
+        if (wParam == WM_MOUSEWHEEL)
         {
-            std::lock_guard<std::mutex> lk(s_mutex_);
-            s_wheelDeltaY_ += scroll;
+            auto* ms = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
+            short delta = GET_WHEEL_DELTA_WPARAM(ms->mouseData);
+            float scroll = static_cast<float>(delta) / WHEEL_DELTA;
+            {
+                std::lock_guard<std::mutex> lk(s_mutex_);
+                s_wheelDeltaY_ += scroll;
+            }
+        }
+        else
+        {
+            // Track mouse button events
+            int btn = -1;
+            bool pressed = false;
+            switch (wParam)
+            {
+            case WM_LBUTTONDOWN: btn = 0; pressed = true;  break;
+            case WM_LBUTTONUP:   btn = 0; pressed = false; break;
+            case WM_RBUTTONDOWN: btn = 1; pressed = true;  break;
+            case WM_RBUTTONUP:   btn = 1; pressed = false; break;
+            case WM_MBUTTONDOWN: btn = 2; pressed = true;  break;
+            case WM_MBUTTONUP:   btn = 2; pressed = false; break;
+            default: break;
+            }
+            if (btn >= 0)
+            {
+                std::lock_guard<std::mutex> lk(s_mutex_);
+                s_mouseButtonEvents_.push_back({btn, pressed});
+            }
         }
     }
-    // Pass through — don't swallow, let other apps receive the scroll too
+    // Pass through — don't swallow, let other apps receive events too
     return CallNextHookEx(s_mouseHook_, nCode, wParam, lParam);
 }
 

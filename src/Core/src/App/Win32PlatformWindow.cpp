@@ -232,6 +232,26 @@ namespace eighty
         keyboardHook_.DrainMouseWheel(deltaY);
     }
 
+    void Win32PlatformWindow::DrainHookMouseButtons(std::vector<std::pair<int,bool>>& out)
+    {
+        std::vector<HookMouseButtonEvent> raw;
+        keyboardHook_.DrainMouseButtons(raw);
+        out.reserve(raw.size());
+        for (auto& ev : raw)
+            out.push_back({ev.button, ev.pressed});
+    }
+
+    bool Win32PlatformWindow::GetCursorClientPos(int& x, int& y)
+    {
+        if (!hwnd_) return false;
+        POINT pt;
+        if (!::GetCursorPos(&pt)) return false;
+        ::ScreenToClient(hwnd_, &pt);
+        x = pt.x;
+        y = pt.y;
+        return true;
+    }
+
     void Win32PlatformWindow::HideFromTaskbar()
     {
         if (!hwnd_) return;

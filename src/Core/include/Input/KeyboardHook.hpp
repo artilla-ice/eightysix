@@ -15,7 +15,13 @@ namespace eighty
         wchar_t ch;        // Unicode character (0 for non-printable / control keys)
     };
 
-    // Global low-level keyboard + mouse-wheel hook.
+    struct HookMouseButtonEvent
+    {
+        int button;   // 0=left, 1=right, 2=middle (ImGui convention)
+        bool pressed;
+    };
+
+    // Global low-level keyboard + mouse hook.
     // Installed on the calling thread (must have a message pump — SDL's main loop qualifies).
     class KeyboardHook
     {
@@ -32,6 +38,7 @@ namespace eighty
 
         void Drain(std::vector<HookKeyEvent>& out);
         void DrainMouseWheel(float& deltaY);
+        void DrainMouseButtons(std::vector<HookMouseButtonEvent>& out);
 
         // Returns true if F3 or Escape was pressed while hook was active
         bool WasToggleRequested();
@@ -45,6 +52,7 @@ namespace eighty
         static HHOOK s_mouseHook_;
         static std::mutex s_mutex_;
         static std::vector<HookKeyEvent> s_events_;
+        static std::vector<HookMouseButtonEvent> s_mouseButtonEvents_;
         static bool s_toggleRequested_;
         static float s_wheelDeltaY_;
     };

@@ -78,11 +78,8 @@ namespace eighty::ui
     // --- ChatOnly / Overlay view mode layout ---
     // Margins applied at the SDL window level (the window IS the overlay).
     // This means the margins are real screen space with no window, so clicks pass through.
-    inline constexpr float kOverlayMarginLeft  = 0.25f;  // 25% left margin
-    inline constexpr float kOverlayMarginRight = 0.25f;  // 25% right margin
-    inline constexpr float kOverlayMarginTop   = 0.02f;  // 2% top margin
-    inline constexpr float kOverlayMarginBottom= 0.02f;  // 2% bottom margin
-    inline constexpr float kOverlayHeightFrac  = 0.50f;  // top 50% of screen
+    inline constexpr float kOverlayWidthFrac  = 0.50f;
+    inline constexpr float kOverlayHeightFrac = 0.46f;
 
     // --- Overlay theme colors (dim, high-contrast text) ---
     inline constexpr float  kOverlayBgAlpha     = 0.25f;

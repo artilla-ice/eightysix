@@ -35,6 +35,8 @@ namespace eighty
 
         // Append a message to the active conversation (auto-titles on first user msg)
         void AddMessage(ChatMessage msg);
+        // Local microphone turns are for display only, including on later requests.
+        std::vector<ChatMessage> ProviderMessages() const;
 
         // All conversations for listing
         const std::vector<Conversation>& All() const { return conversations_; }

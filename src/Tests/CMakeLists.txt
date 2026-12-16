@@ -9,6 +9,7 @@ find_package(GTest CONFIG REQUIRED)
 set(TEST_SOURCES
     src/DbStoreTests.cpp
     src/AsyncQueueTests.cpp
+    src/ChatHistoryTests.cpp
 )
 
 add_executable(EIGHTY_TESTS ${TEST_SOURCES})

@@ -126,7 +126,7 @@ namespace eighty
         }
         SetWindowLong(hwnd_, GWL_EXSTYLE, exStyle);
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
         LONG verify = GetWindowLong(hwnd_, GWL_EXSTYLE);
         HWND owner  = GetWindow(hwnd_, GW_OWNER);
@@ -165,7 +165,7 @@ namespace eighty
 
     void Win32PlatformWindow::RegisterGlobalHotkey(int id, int vk)
     {
-        const UINT modifiers = vk == VK_F10 ? MOD_NOREPEAT : 0;
+        const UINT modifiers = vk == VK_F4 || vk == VK_F10 || vk == VK_F11 ? MOD_NOREPEAT : 0;
         BOOL ok = ::RegisterHotKey(hwnd_, id, modifiers, vk);
         if (!ok)
         {
@@ -294,6 +294,7 @@ namespace eighty
     std::string Win32PlatformWindow::GetClipboardText()
     {
         std::string result;
+        if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return result;
         if (!OpenClipboard(nullptr)) return result;
         HANDLE hData = GetClipboardData(CF_UNICODETEXT);
         if (hData)

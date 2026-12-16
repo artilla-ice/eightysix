@@ -55,10 +55,10 @@ namespace eighty::ui {
     void RenderInlineMarkdown(const std::string& line, const ImVec4& defaultColor);
 
     // Renders a block of plain text with markdown formatting (headers, lists, etc.).
-    void RenderMarkdownBlock(const std::string& text, const ImVec4& defaultColor);
+    void RenderMarkdownBlock(const std::string& text, const ImVec4& defaultColor, bool justify = false);
 
     // Renders text that may contain ```code blocks``` with syntax highlighting.
     // Non-code text is rendered with ImGui::TextWrapped using the given color.
-    void RenderHighlightedText(const std::string& text, const ImVec4& defaultColor);
+    void RenderHighlightedText(const std::string& text, const ImVec4& defaultColor, bool justify = false);
 
 } // namespace eighty::ui

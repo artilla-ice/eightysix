@@ -185,15 +185,40 @@ namespace eighty
         }
 
 #ifdef _WIN32
+        if (auto* entry = config_.Find("send_chat_draft"))
+        {
+            entry->onChange = [this, entry](bool pressed) {
+                entry->value = false;
+                if (!pressed || !chatPanel_) return;
+                PollSpeechResults();
+                if (chatPanel_->SendDraft())
+                    showChat_ = true;
+                else
+                    PushToast("No draft to send, or a reply is still pending.", ui::kColorWarning);
+            };
+        }
+
+        if (auto* entry = config_.Find("toggle_listening"))
+        {
+            entry->onChange = [this, entry](bool pressed) {
+                entry->value = false;
+                if (pressed) ToggleListening();
+            };
+        }
+
         if (auto* e = config_.Find("capture_to_chat"))
         {
             e->onChange = [this, e](bool pressed) {
                 e->value = false;
                 if (!pressed || !chatPanel_) return;
-                if (!chat_ || chat_->GetBackend() != ClaudeChat::Backend::CodexCli ||
-                    processingMode_ != ProcessingMode::Local)
+                if (processingMode_ != ProcessingMode::Local)
                 {
-                    PushToast("Select Codex CLI and local processing to send a screenshot.", ui::kColorWarning);
+                    PushToast("Switch to local processing to send a screenshot.", ui::kColorWarning);
+                    return;
+                }
+                if (!chat_ || !chat_->IsAvailable())
+                {
+                    PushToast("Configure a chat provider to send a screenshot.", ui::kColorWarning);
                     return;
                 }
 
@@ -213,8 +238,8 @@ namespace eighty
                 }
 
                 showChat_ = true;
-                spdlog::info("[UI] Queued F10 screenshot ({}x{}) for Codex CLI", frame.width, frame.height);
-                PushToast("Screenshot sent to Codex.", ui::kColorConnected);
+                spdlog::info("[UI] Queued F10 screenshot ({}x{})", frame.width, frame.height);
+                PushToast("Screenshot sent to chat.", ui::kColorConnected);
             };
         }
 #endif
@@ -311,6 +336,22 @@ namespace eighty
         }
 
         spdlog::info("[UI] Initialized");
+#ifdef _WIN32
+        const char* voice = std::getenv("EIGHTY_CODEX_VOICE");
+        if (voice && std::string(voice) == "1")
+        {
+            chat_->SetBackend(ClaudeChat::Backend::CodexCli);
+            ApplyViewMode(ViewMode::ChatOnly);
+            audioService_->SetActiveBackend("WASAPI");
+            if (audioService_->ActiveBackendName() == "WASAPI")
+            {
+                SelectAudioDevice(IAudioCapture::kCaptureAllDevices);
+                autoSendOutput_ = true;
+                spdlog::info("[UI] Codex CLI, WASAPI All Devices");
+                ToggleListening();
+            }
+        }
+#endif
     }
 
     void UI::Update()
@@ -451,14 +492,25 @@ namespace eighty
 
     void UI::PollClipboard()
     {
-        if (!config_.Get("clipboard_watch") || !chatPanel_) return;
+        const bool enabled = config_.Get("clipboard_watch") && chatPanel_;
+        if (clipboardRead_.valid())
+        {
+            if (clipboardRead_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return;
 
-        auto* app = engine_->appInstance_.get();
-        if (!app || app->HasFocus()) return;
+            auto text = clipboardRead_.get();
+            if (enabled && !text.empty() && text != lastClipboard_)
+            {
+                lastClipboard_ = std::move(text);
+                showChat_ = true;
+                chatPanel_->SetPendingInput(lastClipboard_);
+                spdlog::info("[UI] Clipboard text sent to chat ({} chars)", lastClipboard_.size());
+            }
+        }
+        if (!enabled) return;
 
-        // Use platform abstraction for clipboard access
-        auto* sdl2app = dynamic_cast<SDL2App*>(app);
-        if (!sdl2app) return;
+        auto sdl2app = std::dynamic_pointer_cast<SDL2App>(engine_->appInstance_);
+        if (!sdl2app || sdl2app->HasFocus()) return;
         auto& platform = sdl2app->GetPlatform();
 
         // Cheap check: only open clipboard when the OS sequence number changes
@@ -466,13 +518,13 @@ namespace eighty
         if (seq == lastClipboardSeq_) return;
         lastClipboardSeq_ = seq;
 
-        std::string text = platform.GetClipboardText();
-        if (text.empty() || text == lastClipboard_) return;
-
-        lastClipboard_ = text;
-        showChat_ = true;
-        chatPanel_->SetPendingInput(text);
-        spdlog::info("[UI] Clipboard text sent to chat ({} chars)", text.size());
+        // Windows may ask the clipboard owner to render data on demand.
+        clipboardRead_ = engine_->threadRegistry_.Submit([sdl2app, seq]() {
+            auto& platform = sdl2app->GetPlatform();
+            if (platform.GetClipboardSequence() != seq) return std::string{};
+            auto text = platform.GetClipboardText();
+            return platform.GetClipboardSequence() == seq ? text : std::string{};
+        });
     }
 
     void UI::ShowDockSpace()
@@ -1115,9 +1167,132 @@ namespace eighty
         }
     }
 
+    void UI::ToggleListening()
+    {
+        if (!speechService_) return;
+        if (speechService_->IsListening())
+        {
+            PollInterviewee(false);
+            speechService_->StopListening();
+            if (outputSession_)
+            {
+                pendingOutput_.clear();
+                speechService_->ConsumeResult();
+            }
+            PushToast("Transcription stopped.", ui::kColorNeutral);
+            return;
+        }
+
+        outputSession_ = false;
+#ifdef _WIN32
+        if (auto* capture = dynamic_cast<WasapiCapture*>(audioService_->GetActiveBackend()))
+        {
+            if (autoSendOutput_ && selectedAudioDevice_ == IAudioCapture::kCaptureAllDevices)
+                outputSession_ = true;
+            else if (autoSendOutput_ && selectedAudioDevice_ >= 0)
+                for (const auto& dev : capture->EnumerateDevices())
+                    if (dev.index == selectedAudioDevice_) outputSession_ = dev.isLoopback;
+            if (capture->IsCapturing()) capture->Stop();
+            capture->SetOutputOnly(outputSession_);
+        }
+#endif
+        pendingOutput_.clear();
+        if (outputSession_) speechService_->ConsumeResult();
+        speechService_->StartListening();
+        if (speechService_->IsListening())
+            PushToast(outputSession_ ? "Auto-send system audio ON. F11 to stop." :
+                      "Transcription listening. Press F11 to stop.", ui::kColorConnected);
+        else
+            PushToast(speechService_->GetStatus().error, ui::kColorWarning);
+    }
+
+    void UI::SelectAudioDevice(int device)
+    {
+        if (selectedAudioDevice_ == device) return;
+        const bool listening = speechService_->IsListening();
+        if (listening)
+            ToggleListening();
+        selectedAudioDevice_ = device;
+        audioService_->SetSelectedDevice(device);
+        spdlog::info("[UI] Selected capture device index {}", device);
+        if (listening)
+            ToggleListening();
+    }
+
+    void UI::PollInterviewee(bool active)
+    {
+        if (!chatPanel_) return;
+        chatPanel_->SetInterviewMode(active);
+        if (!chatPanel_->ShowInterviewee())
+        {
+            if (micSpeech_)
+            {
+                micSpeech_->StopListening();
+                chatPanel_->AddIntervieweeTurn(micSpeech_->ConsumeResult());
+                micSpeech_.reset();
+                micAudio_.reset();
+            }
+            return;
+        }
+
+        // A separate input and recognizer prevent microphone samples from
+        // entering the loopback recognizer or its automatic submission queue.
+        if (!micSpeech_)
+        {
+            micAudio_ = std::make_unique<AudioService>();
+            micAudio_->RegisterBackend(std::make_unique<WasapiCapture>());
+            micSpeech_ = std::make_unique<SpeechService>(*micAudio_, engine_->threadRegistry_);
+            micSpeech_->RegisterEngine(std::make_unique<VoskRecognizer>());
+            micSpeech_->SetModelPath(speechService_->GetModelPath());
+            micSpeech_->StartListening();
+        }
+        if (!micSpeech_->IsListening())
+        {
+            PushToast("Mic unavailable. Check Windows input settings.", ui::kColorWarning);
+            chatPanel_->SetInterviewMode(false);
+            micSpeech_.reset();
+            micAudio_.reset();
+            return;
+        }
+        if (micSpeech_->HasResult())
+            chatPanel_->AddIntervieweeTurn(micSpeech_->ConsumeResult());
+    }
+
     void UI::PollSpeechResults()
     {
         if (!speechService_ || !chatPanel_) return;
+        PollInterviewee(outputSession_ && speechService_->IsListening());
+        const auto status = speechService_->GetStatus();
+        if (outputSession_)
+        {
+            if (!speechService_->IsListening())
+            {
+                pendingOutput_.clear();
+                speechService_->ConsumeResult();
+                chatPanel_->SetSpeechPreview({});
+                return;
+            }
+            auto text = speechService_->ConsumeResult();
+            if (!text.empty())
+            {
+                if (!pendingOutput_.empty()) pendingOutput_ += " ";
+                pendingOutput_ += text;
+                // Keep a short follow-up in the same turn as the first sentence.
+                outputReadyAt_ = ImGui::GetTime() + 1.1;
+            }
+            if (!pendingOutput_.empty() && status.partialText.empty() &&
+                ImGui::GetTime() >= outputReadyAt_ && chatPanel_->SendSpeech(pendingOutput_))
+            {
+                pendingOutput_.clear();
+                showChat_ = true;
+                spdlog::info("[UI] System audio submitted automatically");
+            }
+            chatPanel_->SetSpeechPreview(pendingOutput_.empty()
+                ? "Auto-send ON (system audio) " + status.partialText
+                : "Queued (system audio) " + pendingOutput_);
+            return;
+        }
+        chatPanel_->SetSpeechPreview(speechService_->IsListening() ? status.partialText : std::string{});
         if (speechService_->HasResult())
         {
             std::string text = speechService_->ConsumeResult();
@@ -1180,8 +1355,10 @@ namespace eighty
                         bool selected = (name == current);
                         if (ImGui::Selectable(name.c_str(), selected))
                         {
+                            if (speechService_->IsListening()) ToggleListening();
                             audioService_->StopCapture();
                             audioService_->SetActiveBackend(name);
+                            SelectAudioDevice(-1);
                         }
                     }
                     ImGui::EndCombo();
@@ -1212,13 +1389,11 @@ namespace eighty
                 {
                     if (ImGui::Selectable("Default", selectedAudioDevice_ == -1))
                     {
-                        selectedAudioDevice_ = -1;
-                        audioService_->SetSelectedDevice(-1);
+                        SelectAudioDevice(-1);
                     }
                     if (ImGui::Selectable("All Devices", selectedAudioDevice_ == IAudioCapture::kCaptureAllDevices))
                     {
-                        selectedAudioDevice_ = IAudioCapture::kCaptureAllDevices;
-                        audioService_->SetSelectedDevice(IAudioCapture::kCaptureAllDevices);
+                        SelectAudioDevice(IAudioCapture::kCaptureAllDevices);
                     }
 
                     // Input devices section
@@ -1240,8 +1415,7 @@ namespace eighty
                             if (d.isDefault) label += " *";
                             if (ImGui::Selectable(label.c_str(), d.index == selectedAudioDevice_))
                             {
-                                selectedAudioDevice_ = d.index;
-                                audioService_->SetSelectedDevice(d.index);
+                                SelectAudioDevice(d.index);
                             }
                         }
                     }
@@ -1257,8 +1431,7 @@ namespace eighty
                             if (d.isDefault) label += " *";
                             if (ImGui::Selectable(label.c_str(), d.index == selectedAudioDevice_))
                             {
-                                selectedAudioDevice_ = d.index;
-                                audioService_->SetSelectedDevice(d.index);
+                                SelectAudioDevice(d.index);
                             }
                         }
                     }
@@ -1371,12 +1544,21 @@ namespace eighty
                 }
             }
 
+            if (audioService_->ActiveBackendName() == "WASAPI")
+            {
+                if (ImGui::Checkbox("Auto-send system audio", &autoSendOutput_) && speechService_->IsListening())
+                {
+                    ToggleListening();
+                    ToggleListening();
+                }
+                ImGui::TextWrapped("All Devices or Output: sends system speech to AI. Mic-only stays manual.");
+            }
             // Start/Stop button
             if (speechService_->IsListening())
             {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 1.f));
                 if (ImGui::Button("Stop Listening"))
-                    speechService_->StopListening();
+                    ToggleListening();
                 ImGui::PopStyleColor();
             }
             else
@@ -1384,7 +1566,7 @@ namespace eighty
                 bool canListen = !speechService_->AvailableEngineNames().empty();
                 if (!canListen) ImGui::BeginDisabled();
                 if (ImGui::Button("Start Listening"))
-                    speechService_->StartListening();
+                    ToggleListening();
                 if (!canListen) ImGui::EndDisabled();
             }
 
@@ -1412,6 +1594,8 @@ namespace eighty
 
         ViewMode prevMode = viewMode_;
         viewMode_ = mode;
+        if (chatPanel_)
+            chatPanel_->SetCompactReplies(mode == ViewMode::ChatOnly);
 
         // Save geometry when leaving Normal mode so we can restore it later
         if (prevMode == ViewMode::Normal && mode != ViewMode::Normal && win)
@@ -1457,18 +1641,15 @@ namespace eighty
             sdl2app->GetPlatform().SetTransparentComposition(true);
 
             int displayIdx = SDL_GetWindowDisplayIndex(win);
-            SDL_Rect bounds;
-            SDL_GetDisplayUsableBounds(displayIdx >= 0 ? displayIdx : 0, &bounds);
-
-            // Apply margins at the SDL window level so edges have no window (click-through)
-            int marginL = (int)(bounds.w * ui::kOverlayMarginLeft);
-            int marginR = (int)(bounds.w * ui::kOverlayMarginRight);
-            int marginT = (int)(bounds.h * ui::kOverlayMarginTop);
-            int marginB = (int)(bounds.h * ui::kOverlayMarginBottom);
-            int h = (int)(bounds.h * ui::kOverlayHeightFrac) - marginT - marginB;
-            int w = bounds.w - marginL - marginR;
-            SDL_SetWindowSize(win, w, h);
-            SDL_SetWindowPosition(win, bounds.x + marginL, bounds.y + marginT);
+            SDL_Rect bounds{};
+            if (SDL_GetDisplayUsableBounds(displayIdx >= 0 ? displayIdx : 0, &bounds) == 0)
+            {
+                const int width = static_cast<int>(bounds.w * ui::kOverlayWidthFrac);
+                const int height = static_cast<int>(bounds.h * ui::kOverlayHeightFrac);
+                SDL_SetWindowSize(win, width, height);
+                SDL_SetWindowPosition(win, bounds.x + (bounds.w - width) / 2,
+                                           bounds.y + (bounds.h - height) / 2);
+            }
 
             if (prevMode == ViewMode::Hidden)
             {

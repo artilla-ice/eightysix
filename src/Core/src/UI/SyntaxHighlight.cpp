@@ -525,7 +525,55 @@ void RenderInlineMarkdown(const std::string& line, const ImVec4& defaultColor) {
 // Block-level markdown renderer (headers, lists, rules, paragraphs)
 // ---------------------------------------------------------------------------
 
-void RenderMarkdownBlock(const std::string& text, const ImVec4& defaultColor) {
+static void RenderJustifiedParagraph(const std::string& text, const ImVec4& color)
+{
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float fontSize = ImGui::GetFontSize();
+    const char* cursor = text.data();
+    const char* end = cursor + text.size();
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    while (cursor < end)
+    {
+        const char* wrapEnd = ImGui::GetFont()->CalcWordWrapPosition(fontSize, cursor, end, width);
+        if (wrapEnd == cursor)
+        {
+            ImGui::TextWrapped("%s", cursor);
+            break;
+        }
+
+        const char* lineEnd = wrapEnd;
+        while (lineEnd > cursor && lineEnd[-1] == ' ') --lineEnd;
+        const auto spaces = std::count(cursor, lineEnd, ' ');
+        const float lineWidth = ImGui::CalcTextSize(cursor, lineEnd).x;
+        const float extra = spaces && wrapEnd < end ? (width - lineWidth) / spaces : 0.f;
+        // Very short lines with few gaps are easier to read left-aligned.
+        if (extra > 0.f && extra <= fontSize * 0.5f)
+        {
+            auto pos = ImGui::GetCursorScreenPos();
+            auto* drawList = ImGui::GetWindowDrawList();
+            const auto textColor = ImGui::GetColorU32(ImGuiCol_Text);
+            for (const char* word = cursor; word < lineEnd;)
+            {
+                const char* space = std::find(word, lineEnd, ' ');
+                drawList->AddText(pos, textColor, word, space);
+                if (space == lineEnd) break;
+                pos.x += ImGui::CalcTextSize(word, space + 1).x + extra;
+                word = space + 1;
+            }
+            ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
+        }
+        else
+        {
+            ImGui::TextUnformatted(cursor, lineEnd);
+        }
+
+        cursor = wrapEnd;
+        while (cursor < end && *cursor == ' ') ++cursor;
+    }
+    ImGui::PopStyleColor();
+}
+
+void RenderMarkdownBlock(const std::string& text, const ImVec4& defaultColor, bool justify) {
     // Reset table counter per render call for stable IDs
     s_tableCounter = 0;
 
@@ -630,7 +678,25 @@ void RenderMarkdownBlock(const std::string& text, const ImVec4& defaultColor) {
         }
 
         // --- Normal line ---
-        RenderInlineMarkdown(line, defaultColor);
+        if (justify && !line.empty())
+        {
+            std::string paragraph = line;
+            for (std::string_view marker : {std::string_view{"**"}, std::string_view{"`"}})
+            {
+                auto open = paragraph.find(marker);
+                while (open != std::string::npos)
+                {
+                    const auto close = paragraph.find(marker, open + marker.size());
+                    if (close == std::string::npos) break;
+                    paragraph.erase(close, marker.size());
+                    paragraph.erase(open, marker.size());
+                    open = paragraph.find(marker, close - marker.size());
+                }
+            }
+            RenderJustifiedParagraph(paragraph, defaultColor);
+        }
+        else
+            RenderInlineMarkdown(line, defaultColor);
         ++i;
     }
 }
@@ -639,7 +705,7 @@ void RenderMarkdownBlock(const std::string& text, const ImVec4& defaultColor) {
 // Main render function
 // ---------------------------------------------------------------------------
 
-void RenderHighlightedText(const std::string& text, const ImVec4& defaultColor) {
+void RenderHighlightedText(const std::string& text, const ImVec4& defaultColor, bool justify) {
     if (text.empty()) return;
 
     static const HighlightColors colors;
@@ -648,7 +714,7 @@ void RenderHighlightedText(const std::string& text, const ImVec4& defaultColor) 
 
     for (const auto& seg : segments) {
         if (seg.kind == TextSegment::Kind::PlainText) {
-            RenderMarkdownBlock(seg.content, defaultColor);
+            RenderMarkdownBlock(seg.content, defaultColor, justify);
             continue;
         }
 

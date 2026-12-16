@@ -117,9 +117,15 @@ void AppConfig::RegisterDefaults()
              "Cycles between Normal, Chat Only, and Hidden modes.");
 
 #ifdef _WIN32
-    Register("capture_to_chat", "Send Active Window to Codex",
+    Register("capture_to_chat", "Send Active Window to Chat",
              false, 0x79 /*VK_F10*/,
-             "Sends the visible area of the active window, or the window behind Eighty, to Codex CLI.");
+             "Sends the visible area of the active window, or the window behind Eighty, to the selected chat provider.");
+    Register("toggle_listening", "Start or Stop Listening",
+             false, 0x7A /*VK_F11*/,
+             "Starts or stops transcription using the selected audio device.");
+    Register("send_chat_draft", "Send Chat Draft",
+             false, 0x73 /*VK_F4*/,
+             "Sends the text in Chat even when another window has focus.");
 #endif
 }
 

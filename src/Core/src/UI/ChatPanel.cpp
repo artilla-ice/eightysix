@@ -1,6 +1,7 @@
 #include <UI/ChatPanel.hpp>
 #include <Stopwatch.hpp>
 #include <imgui_stdlib.h>
+#include <imgui_internal.h>
 #include <spdlog/spdlog.h>
 #include <ctime>
 
@@ -62,7 +63,7 @@ namespace eighty
     }
 
     // ---- Shared message history area ----
-    void ChatPanel::DrawHistory(float inputBarHeight)
+    void ChatPanel::DrawHistory(float inputBarHeight, bool compact)
     {
         ImGui::BeginChild("ChatHistory", ImVec2(0, -inputBarHeight), true);
 
@@ -73,6 +74,14 @@ namespace eighty
         for (int idx = 0; idx < (int)messages.size(); ++idx)
         {
             auto& msg = messages[idx];
+            if (msg.role == "interviewee")
+            {
+                // Skip the clipboard action: clipboard auto-send may be active.
+                ImGui::TextColored(ui::kColorConnected, "Tú (entrevistado)");
+                ImGui::TextWrapped("%s", msg.content.c_str());
+                ImGui::Separator();
+                continue;
+            }
 
             // Right-aligned Copy button per message
             {
@@ -91,7 +100,13 @@ namespace eighty
                 ImGui::PopID();
             }
 
-            if (msg.role == "user")
+            constexpr char callPrefix[] = "[Call audio] ";
+            if (msg.role == "user" && msg.content.rfind(callPrefix, 0) == 0)
+            {
+                ImGui::TextColored(ui::kColorAccent, "Entrevistador");
+                ImGui::TextWrapped("%s", msg.content.c_str() + sizeof(callPrefix) - 1);
+            }
+            else if (msg.role == "user")
             {
                 if (msg.remote)
                     ImGui::TextColored(ui::kColorNeutral, "Remote:");
@@ -109,14 +124,16 @@ namespace eighty
             }
             else if (msg.role == "assistant")
             {
-                ImGui::TextColored(ui::kColorHighlight, msg.remote ? "Claude (remote):" : "Claude:");
+                ImGui::TextColored(ui::kColorHighlight, msg.remote ? "Assistant (remote):" : "IA");
+                if (compact && scrollToReply_ && idx == static_cast<int>(messages.size()) - 1)
+                    ImGui::SetScrollHereY(0.0f);
                 if (msg.latencyMs > 0.0)
                 {
                     ImGui::SameLine();
                     ImGui::TextColored(ui::kColorNeutral, "(%s)",
                         Stopwatch::FormatElapsed(msg.latencyMs).c_str());
                 }
-                ui::RenderHighlightedText(msg.content, ImGui::GetStyleColorVec4(ImGuiCol_Text));
+                ui::RenderHighlightedText(msg.content, ImGui::GetStyleColorVec4(ImGuiCol_Text), compact);
             }
             else
             {
@@ -132,7 +149,7 @@ namespace eighty
             float time = (float)ImGui::GetTime();
             double elapsed = ImGui::GetTime() - waitStartTime_;
             const char* spinner = "|/-\\";
-            ImGui::TextColored(ui::kColorHighlight, "Claude is thinking %c (%.0fs)",
+            ImGui::TextColored(ui::kColorHighlight, "Waiting for reply %c (%.0fs)",
                 spinner[(int)(time * 4.f) % 4], elapsed);
         }
 
@@ -150,6 +167,7 @@ namespace eighty
             ImGui::SetScrollHereY(1.0f);
             scrollToBottom_ = false;
         }
+        scrollToReply_ = false;
 
         ImGui::EndChild();
     }
@@ -157,6 +175,26 @@ namespace eighty
     // ---- Unified input bar (compact=true for overlay, false for normal) ----
     void ChatPanel::DrawInputBar(bool compact)
     {
+        if (!speechPreview_.empty())
+        {
+            if (interviewMode_)
+            {
+                ImGui::Checkbox("Mostrar mis intervenciones", &showInterviewee_);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Micrófono predeterminado de Windows. Solo en este chat, sin enviar a la IA.");
+                ImGui::SameLine();
+            }
+            const auto pos = ImGui::GetCursorScreenPos();
+            const ImVec2 size(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight());
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+            const auto preview = interviewMode_ ? speechPreview_ : "Hearing: " + speechPreview_;
+            draw->AddText(pos, ImGui::GetColorU32(ImGuiCol_TextDisabled), preview.c_str());
+            draw->PopClipRect();
+            ImGui::Dummy(size);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", speechPreview_.c_str());
+        }
         float spacing = ImGui::GetStyle().ItemSpacing.x;
         bool noApi = !ctx_.chat || !ctx_.chat->IsAvailable();
 
@@ -174,10 +212,16 @@ namespace eighty
         if (inputWidth < 80.f) inputWidth = 80.f;
 
         // Auto-focus in overlay, manual in normal
-        if (compact || keyboardFocus)
+        if ((compact || keyboardFocus) && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(0))
             ImGui::SetKeyboardFocusHere();
 
         ImGui::PushItemWidth(inputWidth);
+        if (reloadInput_)
+        {
+            if (auto* state = ImGui::GetInputTextState(ImGui::GetID("##chatinput")))
+                state->ReloadUserBufAndMoveToEnd();
+            reloadInput_ = false;
+        }
         bool enterPressed = ImGui::InputText("##chatinput", &inputBuf_,
             ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::PopItemWidth();
@@ -250,6 +294,7 @@ namespace eighty
     void ChatPanel::DrawContent()
     {
         float inputBarHeight = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+        if (!speechPreview_.empty()) inputBarHeight += ImGui::GetFrameHeightWithSpacing();
         DrawHistory(inputBarHeight);
         DrawInputBar(false);
     }
@@ -257,14 +302,24 @@ namespace eighty
     void ChatPanel::DrawOverlayContent()
     {
         float inputBarHeight = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-        DrawHistory(inputBarHeight);
+        if (!speechPreview_.empty()) inputBarHeight += ImGui::GetFrameHeightWithSpacing();
+        ImGui::PushFont(nullptr, 18.0f);
+        DrawHistory(inputBarHeight, true);
+        ImGui::PopFont();
         DrawInputBar(true);
+    }
+
+    bool ChatPanel::SendDraft()
+    {
+        if (waiting_ || inputBuf_.empty()) return false;
+        SendMessage();
+        reloadInput_ = true;
+        return true;
     }
 
     bool ChatPanel::SendScreenshot(std::vector<uint8_t> screenshot)
     {
-        if (waiting_ || screenshot.empty() || !ctx_.chat ||
-            ctx_.chat->GetBackend() != ClaudeChat::Backend::CodexCli ||
+        if (waiting_ || screenshot.empty() || !ctx_.chat || !ctx_.chat->IsAvailable() ||
             (ctx_.processingMode && *ctx_.processingMode != ProcessingMode::Local))
             return false;
 
@@ -272,10 +327,30 @@ namespace eighty
         return true;
     }
 
-    void ChatPanel::SendMessage(std::vector<uint8_t> screenshot)
+    void ChatPanel::AddIntervieweeTurn(std::string text)
+    {
+        if (text.empty()) return;
+        ChatMessage msg;
+        msg.role = "interviewee";
+        msg.content = std::move(text);
+        msg.timestamp = std::time(nullptr);
+        history_.AddMessage(std::move(msg));
+        scrollToBottom_ = true;
+    }
+
+    bool ChatPanel::SendSpeech(const std::string& text)
+    {
+        if (waiting_ || !aiEnabled_ || text.empty() || !ctx_.chat || !ctx_.chat->IsAvailable() ||
+            (ctx_.processingMode && *ctx_.processingMode != ProcessingMode::Local))
+            return false;
+        SendMessage({}, text);
+        return true;
+    }
+
+    void ChatPanel::SendMessage(std::vector<uint8_t> screenshot, const std::string& speech)
     {
         const bool hasScreenshot = !screenshot.empty();
-        if (!hasScreenshot && inputBuf_.empty()) return;
+        if (!hasScreenshot && speech.empty() && inputBuf_.empty()) return;
 
         bool useRemote = ctx_.processingMode
                       && *ctx_.processingMode == ProcessingMode::Remote
@@ -326,8 +401,14 @@ namespace eighty
             ChatMessage userMsg;
             userMsg.role      = "user";
             userMsg.content   = hasScreenshot
-                ? "[Screenshot] Read the visible exercise and give me a concise hint for the next step."
-                : inputBuf_;
+                ? "[Screenshot] Identify the main question and answer it directly in its language. "
+                  "Lead with the key terms and the actual answer, then add a short supporting paragraph. "
+                  "For a technical scenario, name a concrete decision, why it fits, and how to verify it. "
+                  "If the question asks for past experience and none was provided, give a realistic, "
+                  "clearly labeled hypothetical example with a situation, action, and expected result. "
+                  "Do not attribute invented experience or outcomes to me. If the image is partly "
+                  "unreadable, say what you can infer and answer that part."
+                : speech.empty() ? inputBuf_ : "[Call audio] " + speech;
             userMsg.timestamp = std::time(nullptr);
             history_.AddMessage(userMsg);
 
@@ -337,7 +418,7 @@ namespace eighty
                     userMsg.role, userMsg.content, userMsg.timestamp);
 
             std::string message = userMsg.content;
-            if (!hasScreenshot)
+            if (!hasScreenshot && speech.empty())
                 inputBuf_.clear();
             scrollToBottom_ = true;
 
@@ -345,7 +426,9 @@ namespace eighty
             {
                 waiting_ = true;
                 waitStartTime_ = ImGui::GetTime();
-                ctx_.chat->SendMessageAsync(message, history_.ActiveMessages(), threads_, std::move(screenshot));
+                spdlog::info("[Chat] Submitted request to the selected local provider");
+                ctx_.chat->SendMessageAsync(message, history_.ProviderMessages(), threads_, std::move(screenshot),
+                                            compactReplies_);
 
                 if (ctx_.telemetry)
                     ctx_.telemetry->chatMessages++;
@@ -374,6 +457,7 @@ namespace eighty
         if (!inputBuf_.empty() && inputBuf_.back() != ' ')
             inputBuf_ += ' ';
         inputBuf_ += text;
+        reloadInput_ = true;
     }
 
     void ChatPanel::DrainResponses()
@@ -435,7 +519,8 @@ namespace eighty
                     assistantMsg.role, assistantMsg.content, assistantMsg.timestamp);
 
             history_.AddMessage(std::move(assistantMsg));
-            scrollToBottom_ = true;
+            scrollToBottom_ = !compactReplies_;
+            scrollToReply_ = compactReplies_;
             waiting_ = false;
         });
     }

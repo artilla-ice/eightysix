@@ -1,6 +1,7 @@
 #include <AI/ClaudeChat.hpp>
 #include <Stopwatch.hpp>
 #include <nlohmann/json.hpp>
+#include <openssl/evp.h>
 #include <spdlog/spdlog.h>
 #include <ctime>
 #include <chrono>
@@ -17,6 +18,17 @@
 
 namespace eighty
 {
+    static nlohmann::json ClaudeImageContent(const std::string& text, const std::vector<uint8_t>& image)
+    {
+        std::string base64(4 * ((image.size() + 2) / 3) + 1, '\0');
+        const int length = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(base64.data()),
+                                           image.data(), static_cast<int>(image.size()));
+        base64.resize(length);
+        return nlohmann::json::array({
+            {{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", "image/jpeg"}, {"data", base64}}}},
+            {{"type", "text"}, {"text", text}}
+        });
+    }
 
     ClaudeChat::ClaudeChat(HttpClient& http, const Config& config)
         : http_(http), config_(config),
@@ -61,7 +73,8 @@ namespace eighty
     ChatResponse ClaudeChat::CallApi(
         const std::string& systemPrompt,
         const std::string& message,
-        const std::vector<ChatMessage>& history)
+        const std::vector<ChatMessage>& history,
+        const std::vector<uint8_t>& image)
     {
         if (config_.apiKey.empty())
         {
@@ -83,8 +96,12 @@ namespace eighty
         for (auto& msg : trimmed)
             messages.push_back({{"role", msg.role}, {"content", msg.content}});
         // Only append if history doesn't already end with this message
-        if (messages.empty() || messages.back()["content"] != message)
+        const bool alreadyAdded = !messages.empty() && messages.back()["role"] == "user" &&
+                                  messages.back()["content"] == message;
+        if (!alreadyAdded)
             messages.push_back({{"role", "user"}, {"content", message}});
+        if (!image.empty())
+            messages.back()["content"] = ClaudeImageContent(message, image);
         request["messages"] = messages;
 
         auto response = http_.Post(
@@ -119,27 +136,18 @@ namespace eighty
         resp.timestamp = std::time(nullptr);
 
         const bool useCodex = backend == Backend::CodexCli;
+        const bool useClaudeImage = !useCodex && !image.empty();
         const std::string cliName = useCodex ? "Codex CLI" : "Claude CLI";
         std::string cmd = useCodex
             ? "codex exec --json --color never --ephemeral --ignore-user-config "
               "--skip-git-repo-check --sandbox read-only"
-            : "claude -p --output-format text";
-        if (!useCodex && !systemPrompt.empty())
-        {
-            std::string tmpPath = "config/prompts/.cli_system_tmp.txt";
-            std::ofstream tmpF(tmpPath, std::ios::binary);
-            if (tmpF.is_open())
-            {
-                tmpF << systemPrompt;
-                tmpF.close();
-                cmd += " --system-prompt \"" + tmpPath + "\"";
-            }
-        }
+            : useClaudeImage ? "claude -p --input-format stream-json --output-format stream-json --verbose --tools \"\""
+                             : "claude -p --output-format text";
 
         // Build the full prompt with conversation history.
         // The CLI is stateless, so we include prior turns as context.
         std::string fullMessage;
-        if (useCodex && !systemPrompt.empty())
+        if ((useCodex || useClaudeImage) && !systemPrompt.empty())
             fullMessage = systemPrompt + "\n\n";
         auto trimmed = TrimHistory(history);
         if (!trimmed.empty())
@@ -169,8 +177,23 @@ namespace eighty
         } input{"config/prompts/.cli_input_" + std::to_string(timestamp) + "_" +
                 std::to_string(inputSequence++) + ".txt"};
         const auto& msgTmpPath = input.path;
+        TempInput systemFile;
+        if (!useCodex && !useClaudeImage && !systemPrompt.empty())
+        {
+            systemFile.path = input.path + ".system.txt";
+            std::ofstream file(systemFile.path, std::ios::binary);
+            file << systemPrompt;
+            file.close();
+            if (!file)
+            {
+                resp.ok = false;
+                resp.error = "Could not prepare the instructions for Claude CLI.";
+                return resp;
+            }
+            cmd += " --system-prompt-file \"" + systemFile.path + "\"";
+        }
         TempInput attachment;
-        if (!image.empty())
+        if (useCodex && !image.empty())
         {
             attachment.path = input.path + ".jpg";
             std::ofstream file(attachment.path, std::ios::binary);
@@ -186,6 +209,14 @@ namespace eighty
         }
         if (useCodex)
             cmd += " -";
+        if (useClaudeImage)
+        {
+            const nlohmann::json inputEvent{
+                {"type", "user"},
+                {"message", {{"role", "user"}, {"content", ClaudeImageContent(fullMessage, image)}}}
+            };
+            fullMessage = inputEvent.dump() + "\n";
+        }
         {
             std::ofstream msgF(msgTmpPath, std::ios::binary);
             msgF << fullMessage;
@@ -333,6 +364,24 @@ namespace eighty
                 resp.error = "Codex CLI returned no answer.";
             }
         }
+        else if (useClaudeImage)
+        {
+            std::istringstream events(output);
+            for (std::string line; std::getline(events, line);)
+            {
+                const auto event = nlohmann::json::parse(line, nullptr, false);
+                if (!event.is_object() || event.value("type", "") != "result")
+                    continue;
+                const auto result = event.find("result");
+                if (result != event.end() && result->is_string())
+                    resp.content = result->get<std::string>();
+            }
+            if (resp.content.empty())
+            {
+                resp.ok = false;
+                resp.error = "Claude CLI returned no answer.";
+            }
+        }
         else
         {
             resp.content = output;
@@ -376,19 +425,33 @@ namespace eighty
         const std::string& message,
         const std::vector<ChatMessage>& history,
         ThreadRegistry& threads,
-        std::vector<uint8_t> image)
+        std::vector<uint8_t> image,
+        bool compactReply)
     {
         auto historyCopy = history;
+        const auto backend = GetBackend();
 
-        threads.Submit([this, message, historyCopy = std::move(historyCopy), image = std::move(image)]() {
+        threads.Submit([this, backend, message, historyCopy = std::move(historyCopy),
+                        image = std::move(image), compactReply]() {
             Stopwatch sw;
             sw.Start();
-            auto result = image.empty()
-                ? SendMessage(message, historyCopy)
-                : CallCLI(Backend::CodexCli, systemPrompt_, message, historyCopy, image);
+            std::string instructions = systemPrompt_;
+            if (compactReply)
+            {
+                instructions += "\n\nChat Only response format: Start immediately with the answer in "
+                    "one short paragraph, ideally one or two sentences with the key terms. Add short "
+                    "bullets only if they add useful steps or distinctions. After a blank line, add "
+                    "one short paragraph with a reason, a detail, or an example. Avoid repeating the "
+                    "answer and omit tangents. Use plain prose for the paragraphs and match the "
+                    "user's language.";
+            }
+            auto result = backend == Backend::AnthropicApi
+                ? CallApi(instructions, message, historyCopy, image)
+                : CallCLI(backend, instructions, message, historyCopy, image);
             sw.Stop();
             result.latencyMs = sw.ElapsedMs();
-            spdlog::info("[ClaudeChat] Response in {}", Stopwatch::FormatElapsed(result.latencyMs));
+            spdlog::info("[ClaudeChat] Response in {} (ok={}, chars={})",
+                         Stopwatch::FormatElapsed(result.latencyMs), result.ok, result.content.size());
             std::lock_guard<std::mutex> lock(mutex_);
             pending_.push_back(std::move(result));
         });

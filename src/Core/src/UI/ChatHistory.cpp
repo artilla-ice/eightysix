@@ -59,6 +59,14 @@ namespace eighty
         c->messages.push_back(std::move(msg));
     }
 
+    std::vector<ChatMessage> ChatHistory::ProviderMessages() const
+    {
+        std::vector<ChatMessage> result;
+        for (const auto& msg : ActiveMessages())
+            if (msg.role != "interviewee") result.push_back(msg);
+        return result;
+    }
+
     void ChatHistory::ClearActive()
     {
         auto* c = Find(activeId_);

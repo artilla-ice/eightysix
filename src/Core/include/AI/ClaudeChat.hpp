@@ -46,7 +46,8 @@ namespace eighty
             const std::string& message,
             const std::vector<ChatMessage>& history,
             ThreadRegistry& threads,
-            std::vector<uint8_t> image = {});
+            std::vector<uint8_t> image = {},
+            bool compactReply = false);
 
         template <typename Fn>
         size_t DrainResults(Fn&& fn)
@@ -62,7 +63,8 @@ namespace eighty
     private:
         ChatResponse CallApi(const std::string& systemPrompt,
                              const std::string& message,
-                             const std::vector<ChatMessage>& history);
+                             const std::vector<ChatMessage>& history,
+                             const std::vector<uint8_t>& image = {});
         ChatResponse CallCLI(Backend backend, const std::string& systemPrompt,
                              const std::string& message,
                              const std::vector<ChatMessage>& history,

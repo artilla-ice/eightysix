@@ -28,6 +28,7 @@
 #include <vector>
 #include <string>
 #include <functional>
+#include <future>
 
 namespace eighty
 {
@@ -63,6 +64,9 @@ namespace eighty
         void ShowAudioPlaybackSettings();
         void ShowStreamSettings();
         void PollSpeechResults();
+        void PollInterviewee(bool active);
+        void ToggleListening();
+        void SelectAudioDevice(int device);
 
         std::shared_ptr<Engine> engine_;
         AppConfig config_;
@@ -110,15 +114,22 @@ namespace eighty
         std::unique_ptr<AudioService>          audioService_;
         std::unique_ptr<AudioPlaybackService>  playbackService_;
         std::unique_ptr<SpeechService>         speechService_;
+        std::unique_ptr<AudioService>          micAudio_;
+        std::unique_ptr<SpeechService>         micSpeech_;
         std::unique_ptr<CaptureStream>         captureStream_;
 
         // Clipboard-to-chat: sends copied text to chat while app is unfocused
         std::string lastClipboard_;
         uint32_t    lastClipboardSeq_   = 0;
+        std::future<std::string> clipboardRead_;
         void PollClipboard();
 
         // Audio device selection (moved from static local)
         int selectedAudioDevice_    = -1;
+        bool autoSendOutput_ = false;
+        bool outputSession_ = false;
+        std::string pendingOutput_;
+        double outputReadyAt_ = 0;
         int selectedPlaybackDevice_ = -1;
         float smoothedPlaybackLevel_ = 0.f;
 

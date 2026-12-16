@@ -1,4 +1,5 @@
 #include <Capture/DxgiScreenCapture.hpp>
+#include "ActiveWindow.hpp"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cstring>
@@ -81,13 +82,22 @@ namespace eighty
             return false;
         }
 
-        DXGI_OUTPUT_DESC desc;
-        output->GetDesc(&desc);
+        return Duplicate(output.Get());
+#else
+        return false;
+#endif
+    }
+
+#ifdef _WIN32
+    bool DxgiScreenCapture::Duplicate(IDXGIOutput* output)
+    {
+        DXGI_OUTPUT_DESC desc{};
+        if (FAILED(output->GetDesc(&desc))) return false;
         screenW_ = desc.DesktopCoordinates.right  - desc.DesktopCoordinates.left;
         screenH_ = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
 
         Microsoft::WRL::ComPtr<IDXGIOutput1> output1;
-        hr = output.As(&output1);
+        HRESULT hr = output->QueryInterface(IID_PPV_ARGS(&output1));
         if (FAILED(hr)) return false;
 
         hr = output1->DuplicateOutput(device_.Get(), &duplication_);
@@ -100,7 +110,69 @@ namespace eighty
         initialized_ = true;
         spdlog::info("[DxgiCapture] Initialized ({}x{})", screenW_, screenH_);
         return true;
+    }
+#endif
+
+    bool DxgiScreenCapture::CaptureActiveWindow(CapturedFrame& frame)
+    {
+#ifdef _WIN32
+        HWND foreground{};
+        RECT bounds{};
+        if (!ResolveActiveWindow(foreground, bounds)) return false;
+
+        // Desktop duplication uses output-local coordinates. A window can
+        // straddle displays, including displays attached to different GPUs.
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IDXGIFactory1> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+        CapturedFrame result;
+        result.width = bounds.right - bounds.left;
+        result.height = bounds.bottom - bounds.top;
+        result.pixels.resize(static_cast<size_t>(result.width) * result.height * 3);
+        bool captured = false;
+        for (UINT i = 0; ; ++i)
+        {
+            ComPtr<IDXGIAdapter1> adapter;
+            if (FAILED(factory->EnumAdapters1(i, &adapter))) break;
+            for (UINT j = 0; ; ++j)
+            {
+                ComPtr<IDXGIOutput> output;
+                if (FAILED(adapter->EnumOutputs(j, &output))) break;
+                DXGI_OUTPUT_DESC desc{};
+                RECT part{};
+                if (FAILED(output->GetDesc(&desc)) || !desc.AttachedToDesktop ||
+                    !IntersectRect(&part, &bounds, &desc.DesktopCoordinates)) continue;
+                // Never crop a rotated texture with unrotated coordinates.
+                if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY) return false;
+
+                DxgiScreenCapture shot;
+                if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                        0, nullptr, 0, D3D11_SDK_VERSION, &shot.device_, nullptr, &shot.context_)) ||
+                    !shot.Duplicate(output.Get())) return false;
+
+                CaptureRect region;
+                region.x = part.left - desc.DesktopCoordinates.left;
+                region.y = part.top - desc.DesktopCoordinates.top;
+                region.width = part.right - part.left;
+                region.height = part.bottom - part.top;
+                CapturedFrame tile;
+                if (!shot.AcquireFrame(tile, &region, true) ||
+                    tile.width != region.width || tile.height != region.height) return false;
+                for (int y = 0; y < tile.height; ++y)
+                {
+                    const size_t row = part.top - bounds.top + y;
+                    const size_t offset = row * result.width + part.left - bounds.left;
+                    std::memcpy(result.pixels.data() + offset * 3,
+                                tile.pixels.data() + y * tile.width * 3, tile.width * 3);
+                }
+                captured = true;
+            }
+        }
+        if (!captured || GetForegroundWindow() != foreground) return false;
+        frame = std::move(result);
+        return true;
 #else
+        (void)frame;
         return false;
 #endif
     }
@@ -117,7 +189,7 @@ namespace eighty
         return AcquireFrame(frame, &region);
     }
 
-    bool DxgiScreenCapture::AcquireFrame(CapturedFrame& frame, const CaptureRect* region)
+    bool DxgiScreenCapture::AcquireFrame(CapturedFrame& frame, const CaptureRect* region, bool singleShot)
     {
 #ifdef _WIN32
         if (!Init()) return false;
@@ -125,14 +197,15 @@ namespace eighty
         DXGI_OUTDUPL_FRAME_INFO frameInfo{};
         Microsoft::WRL::ComPtr<IDXGIResource> desktopResource;
 
-        // Try to acquire next frame (timeout 16ms — one vsync period)
-        HRESULT hr = duplication_->AcquireNextFrame(16, &frameInfo, &desktopResource);
+        // A fresh output can take longer than one refresh to deliver its first frame.
+        HRESULT hr = duplication_->AcquireNextFrame(singleShot ? 250 : 16, &frameInfo, &desktopResource);
 
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
             return false;  // No new frame yet
 
         if (hr == DXGI_ERROR_ACCESS_LOST)
         {
+            if (singleShot) return false; // Never retry a different monitor.
             // Desktop switch, UAC, etc. — reinitialize
             spdlog::warn("[DxgiCapture] Access lost, reinitializing");
             Release();

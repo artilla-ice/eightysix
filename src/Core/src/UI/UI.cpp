@@ -228,8 +228,7 @@ namespace eighty
                     return;
                 }
                 CapturedFrame frame;
-                GdiScreenCapture capture;
-                if (!capture.CaptureActiveWindow(frame))
+                if (!captureStream_ || !captureStream_->CaptureActiveWindow(frame))
                 {
                     PushToast("No capturable window found. Open the exercise and try F10 again.", ui::kColorWarning);
                     return;

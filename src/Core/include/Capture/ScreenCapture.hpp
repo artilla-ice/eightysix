@@ -69,7 +69,7 @@ namespace eighty
 
         bool CaptureFrame(CapturedFrame& frame) override;
         bool CaptureRegion(CapturedFrame& frame, const CaptureRect& region) override;
-        bool CaptureActiveWindow(CapturedFrame& frame);
+        bool CaptureActiveWindow(CapturedFrame& frame) override;
         void Release() override;
 
         int ScreenWidth() const override { return cachedW_; }

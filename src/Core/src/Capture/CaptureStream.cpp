@@ -45,6 +45,12 @@ namespace eighty
         }
     }
 
+    bool CaptureStream::CaptureActiveWindow(CapturedFrame& frame)
+    {
+        std::lock_guard<std::mutex> lock(captureMutex_);
+        return capture_ && capture_->CaptureActiveWindow(frame);
+    }
+
     std::string CaptureStream::GetBackendName() const
     {
         std::lock_guard<std::mutex> lock(captureMutex_);

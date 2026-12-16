@@ -39,6 +39,9 @@ namespace eighty
         // to full capture + crop.
         virtual bool CaptureRegion(CapturedFrame& frame, const CaptureRect& region) = 0;
 
+        // Capture only the visible bounds of the active external window.
+        virtual bool CaptureActiveWindow(CapturedFrame& frame) = 0;
+
         // Release any held resources (GDI handles, DXGI interfaces, etc.)
         virtual void Release() = 0;
 

@@ -54,6 +54,7 @@ namespace eighty
         CaptureStreamConfig GetConfig() const;
 
         // --- Capture backend ---
+        bool CaptureActiveWindow(CapturedFrame& frame);
         std::string GetBackendName() const;
         void SetBackend(const std::string& name);
 

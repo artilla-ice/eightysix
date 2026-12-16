@@ -32,6 +32,7 @@ namespace eighty
 
         bool CaptureFrame(CapturedFrame& frame) override;
         bool CaptureRegion(CapturedFrame& frame, const CaptureRect& region) override;
+        bool CaptureActiveWindow(CapturedFrame& frame) override;
         void Release() override;
 
         int ScreenWidth() const override { return screenW_; }
@@ -39,9 +40,10 @@ namespace eighty
 
     private:
         bool Init();
-        bool AcquireFrame(CapturedFrame& frame, const CaptureRect* region);
+        bool AcquireFrame(CapturedFrame& frame, const CaptureRect* region, bool singleShot = false);
 
 #ifdef _WIN32
+        bool Duplicate(IDXGIOutput* output);
         Microsoft::WRL::ComPtr<ID3D11Device>            device_;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext>      context_;
         Microsoft::WRL::ComPtr<IDXGIOutputDuplication>   duplication_;

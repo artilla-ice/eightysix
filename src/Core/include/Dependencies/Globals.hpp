@@ -92,6 +92,8 @@ namespace eighty
             set(gk::prefix::APP,     gk::key::RESOLUTION_W,   "1200");
             set(gk::prefix::APP,     gk::key::RESOLUTION_H,   "800");
             set(gk::prefix::APP,     gk::key::FPS_TARGET,     "0");
+            set(gk::prefix::APP,     gk::key::USE_CLI,        "1");
+            set(gk::prefix::APP,     gk::key::CLI_PROFILES,   "{}");
             set(gk::prefix::PATHS,   gk::key::PATH_CONFIG,    "config/");
             set(gk::prefix::PATHS,   gk::key::PATH_SHADERS,   "shaders/");
         }

@@ -36,7 +36,7 @@ namespace eighty::gk
         inline constexpr const char* OPACITY           = "opacity";
         inline constexpr const char* EXCLUDE_CAPTURE   = "exclude_capture";
         inline constexpr const char* ALWAYS_ON_TOP     = "always_on_top";
-        inline constexpr const char* CLI_PROFILES = "cli_profiles";
+        inline constexpr const char* CLI_PROFILES      = "cli_profiles";
         inline constexpr const char* USE_CLI           = "use_cli";
     }
 

@@ -437,7 +437,7 @@ namespace eighty
             {
                 ChatMessage errMsg;
                 errMsg.role      = "assistant";
-                errMsg.content   = "No chat backend available. Set a Claude API key or connect to a remote server.";
+                errMsg.content   = "No chat provider available. Configure a CLI or API key in AI Backend.";
                 errMsg.timestamp = std::time(nullptr);
                 history_.AddMessage(errMsg);
                 scrollToBottom_ = true;

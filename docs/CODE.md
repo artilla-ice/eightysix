@@ -213,6 +213,25 @@ Eighty provides a temporary JPEG path and removes the file after the call.
 Claude replaces text arguments with stream JSON arguments for images.
 Leave image arguments empty for a text-only CLI.
 
+#### Desktop shortcuts and audio
+
+- F9 cycles through Normal, Chat Only and Hidden. F4 sends the current draft.
+- F10 sends the visible screen rectangle of the active window using the selected
+  GDI or DXGI backend. If Eighty has focus it looks for a window behind it.
+  Overlapping content can appear in the image. For a rotated output use GDI.
+- F11 starts or stops speech recognition. With WASAPI and **Auto-send system
+  audio** enabled, select an output or All Devices to send final transcripts to
+  the selected AI provider. This includes speech from other applications.
+  Hiding the window does not stop audio. Stop listening before switching calls.
+- **Mostrar mis intervenciones** adds the default Windows microphone to the
+  local chat only. It starts off, resets when listening stops, and excludes
+  microphone turns from subsequent AI requests. This separates sources,
+  not individual speakers or echoes.
+- On Windows, launching with `EIGHTY_CODEX_VOICE=1` explicitly starts Chat Only,
+  Codex and WASAPI output auto-send. For bilingual recognition install
+  `vosk-model-small-en-us-0.15` and `vosk-model-small-es-0.42` under
+  `config/models/vosk/`. The models and credentials are local dependencies.
+
 ```cpp
 class IChatProvider
 {
